@@ -98,7 +98,8 @@ def test_session_blocks_and_logs_unconfirmed_cancel():
     s = CoraSession(llm)
     out = s.chat("I'm mei.martin4637@example.com, cancel #W7017301, no longer needed")
     outcomes = [a["outcome"] for a in out["actions"]]
-    assert outcomes == ["executed", "blocked"]
+    assert outcomes == ["executed", "pending"]          # held, not executed
+    assert out["pending_action"]["tool"] == "cancel_pending_order"
     assert s.store.get_order(PENDING)["status"] == "pending"
 
 
@@ -164,3 +165,49 @@ def test_lookup_before_verification_asks_for_identity():
     s = CoraSession(ScriptedLLM([look, look]))
     out = s.chat("What's in order #W7017301?")
     assert "verify your identity" in out["reply"]
+
+
+def _never(_messages):
+    raise AssertionError("the model must not be called to execute a confirmed change")
+
+
+def _held_session():
+    cancel = tc("cancel_pending_order", {"order_id": PENDING, "reason": "no longer needed"})
+    s = CoraSession(ScriptedLLM([tc("find_user_id_by_email", {"email": "mei.martin4637@example.com"}), cancel]))
+    out = s.chat("mei.martin4637@example.com - cancel #W7017301, no longer needed")
+    return s, out
+
+
+def test_yes_runs_the_held_change_without_the_model():
+    s, out = _held_session()
+    assert out["reply"].startswith("Before I make this change, please confirm: cancel order #W7017301")
+    s.llm = ScriptedLLM(_never)
+    out = s.chat("Yes, please go ahead.")
+    assert out["actions"][0]["outcome"] == "executed" and out["actions"][0]["confirmed_by_customer"]
+    assert out["pending_action"] is None
+    assert s.store.get_order(PENDING)["status"] == "cancelled"
+
+
+def test_no_discards_the_held_change():
+    s, out = _held_session()
+    s.llm = ScriptedLLM(_never)
+    out = s.chat("No, please don't change anything.")
+    assert out["actions"][0]["outcome"] == "discarded" and out["pending_action"] is None
+    assert s.store.get_order(PENDING)["status"] == "pending"
+
+
+def test_held_change_refused_if_order_changed_meanwhile():
+    s, out = _held_session()
+    s.store.get_order(PENDING)["address"]["city"] = "Elsewhere"
+    s.llm = ScriptedLLM(_never)
+    out = s.chat("yes")
+    assert out["actions"][0]["outcome"] == "discarded"
+    assert s.store.get_order(PENDING)["status"] == "pending"
+
+
+def test_change_breaking_another_rule_is_blocked_not_held():
+    shipped = tc("cancel_pending_order", {"order_id": "#W3288665", "reason": "ordered by mistake"})
+    s = CoraSession(ScriptedLLM([tc("find_user_id_by_email", {"email": "mei.martin4637@example.com"}),
+                                 shipped, "Sorry, that order has shipped."]))
+    out = s.chat("mei.martin4637@example.com - cancel #W3288665")
+    assert out["actions"][-1]["outcome"] == "blocked" and out["pending_action"] is None

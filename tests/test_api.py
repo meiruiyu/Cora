@@ -62,3 +62,27 @@ def test_chat_reports_awaiting_confirmation():
     assert r["awaiting_confirmation"] is True
     demo = c.get("/demo/customers").json()
     assert all("order" in s and "customer" in s for s in demo["scripts"])
+
+
+def test_confirm_endpoint():
+    cancel = tc("cancel_pending_order", {"order_id": "#W7017301", "reason": "no longer needed"})
+    c = client([tc("find_user_id_by_email", {"email": "mei.martin4637@example.com"}), cancel])
+    r = c.post("/chat", json={"message": "mei.martin4637@example.com, cancel #W7017301"}).json()
+    sid, pa = r["session_id"], r["pending_action"]
+    assert pa["tool"] == "cancel_pending_order" and pa["summary"].startswith("cancel order #W7017301")
+    assert c.post(f"/sessions/{sid}/confirm", json={"action_id": "pa_wrong", "decision": "confirm"}).status_code == 409
+    out = c.post(f"/sessions/{sid}/confirm", json={"action_id": pa["id"], "decision": "confirm"}).json()
+    assert out["pending_action"] is None and out["actions"][0]["outcome"] == "executed"
+    assert c.get(f"/orders/W7017301?session_id={sid}").json()["status"] == "cancelled"
+    assert c.get(f"/audit/{sid}").json()["summary"]["pending"] == 1
+    assert c.post(f"/sessions/{sid}/confirm", json={"action_id": pa["id"], "decision": "confirm"}).status_code == 409
+
+
+def test_discard_endpoint():
+    cancel = tc("cancel_pending_order", {"order_id": "#W7017301", "reason": "no longer needed"})
+    c = client([tc("find_user_id_by_email", {"email": "mei.martin4637@example.com"}), cancel])
+    r = c.post("/chat", json={"message": "mei.martin4637@example.com, cancel #W7017301"}).json()
+    out = c.post(f"/sessions/{r['session_id']}/confirm",
+                 json={"action_id": r["pending_action"]["id"], "decision": "discard"}).json()
+    assert out["actions"][0]["outcome"] == "discarded"
+    assert c.get(f"/orders/W7017301?session_id={r['session_id']}").json()["status"] == "pending"

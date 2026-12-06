@@ -88,3 +88,35 @@ async function send(text, guard = true) {
   return out;   // out.reply, out.actions
 }
 ```
+
+## Changes the server holds for confirmation (since v9)
+
+When the model proposes a change that passes every rule except the customer's
+explicit "yes", the server does **not** run it. It stores the exact action,
+asks the customer, and returns it as `pending_action` (otherwise `null`):
+
+```json
+{"pending_action": {"id": "pa_3f2a1c", "tool": "cancel_pending_order",
+  "arguments": {"order_id": "#W7017301", "reason": "no longer needed"},
+  "summary": "cancel order #W7017301 (reason: no longer needed)"}}
+```
+
+Show it with **Confirm** / **Discard** buttons and call:
+
+```
+POST /sessions/{session_id}/confirm
+{"action_id": "pa_3f2a1c", "decision": "confirm"}      // or "discard"
+```
+
+The response has the same shape as `/chat`. A confirmed change runs exactly as stored
+(every rule is checked again; refused if the order changed meanwhile); the model is not
+involved. Typing "yes" / "no" in the chat works the same way, so buttons are optional.
+Wrong or expired id → `409`. Audit entries gain two `outcome` values: `pending`
+(held for confirmation) and `discarded`, plus `action_id` and `confirmed_by_customer`.
+
+## Change log
+
+| Version | Change (all additive - existing fields unchanged) |
+|---|---|
+| v9 | `pending_action` in `/chat` and `GET /sessions/{id}`; `POST /sessions/{id}/confirm`; audit outcomes `pending`, `discarded`; audit fields `action_id`, `confirmed_by_customer`; `/audit` summary counts `pending`, `discarded` |
+| v8 | `awaiting_confirmation` in `/chat`; `customer` and `order` in each `/demo/customers` script |

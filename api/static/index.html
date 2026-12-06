@@ -24,6 +24,8 @@
   .chip { align-self:flex-start; font-size:12px; padding:3px 9px; border-radius:999px; }
   .chip.executed { background:var(--okbg); color:var(--ok); } .chip.blocked { background:var(--badbg); color:var(--bad); }
   .chip.would_block { background:var(--warnbg); color:var(--warn); } .chip.error { background:#eee; color:#555; }
+  .chip.pending { background:#e8eefc; color:#2459c4; } .chip.discarded { background:#eee; color:#555; }
+  .confirm { align-self:flex-start; display:flex; gap:8px; } .confirm button { font-size:13px; padding:6px 12px; }
   form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
   input[type=text] { flex:1; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
   button { padding:9px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
@@ -38,6 +40,7 @@
   .entry { border-left:4px solid #ccc; padding:6px 10px; margin-bottom:6px; font-size:13px; background:#fafaf8; border-radius:4px; }
   .entry.executed { border-color:var(--ok); } .entry.blocked { border-color:var(--bad); background:var(--badbg); }
   .entry.would_block { border-color:var(--warn); background:var(--warnbg); }
+  .entry.pending { border-color:#2459c4; background:#eef3fd; }
   .entry code { font-size:12px; } .muted { color:var(--muted); font-size:13px; }
   .customers { font-size:12px; color:var(--muted); padding:8px 16px; border-bottom:1px solid var(--line); }
   label.toggle { display:flex; align-items:center; gap:6px; cursor:pointer; }
@@ -70,13 +73,40 @@
 let sessionId = null, baseStatus = {};
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const LABEL = {executed:'✓ done', blocked:'✕ blocked by policy', would_block:'⚠ policy broken', error:'! failed'};
+const LABEL = {executed:'✓ done', blocked:'✕ blocked by policy', would_block:'⚠ policy broken', error:'! failed', pending:'⏳ waiting for customer confirmation', discarded:'↺ discarded'};
 
 function add(cls, text) { const d = document.createElement('div'); d.className = cls; d.textContent = text; $('chat').append(d); $('chat').scrollTop = 1e9; return d; }
 
 async function api(path, opts) {
   const r = await fetch(path, opts); const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.detail || r.statusText); return j;
+}
+
+function showReply(out) {
+  sessionId = out.session_id; lastOut = out;
+  for (const a of out.actions) if (a.is_write || a.outcome !== 'executed')
+    add('chip ' + a.outcome, `${LABEL[a.outcome] || a.outcome} · ${a.tool}${a.rule && a.outcome !== 'pending' ? ' · ' + a.rule : ''}`);
+  add('msg cora', out.reply);
+  if (out.pending_action) {
+    const box = document.createElement('div'); box.className = 'confirm';
+    const yes = document.createElement('button'); yes.textContent = 'Confirm: ' + out.pending_action.summary;
+    const no = document.createElement('button'); no.className = 'ghost'; no.textContent = 'Discard';
+    const decide = async d => {
+      box.remove(); $('send').disabled = true;
+      const thinking = add('msg cora muted', 'Cora is working…');
+      try {
+        const r = await api(`/sessions/${sessionId}/confirm`, {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({action_id: out.pending_action.id, decision: d})});
+        thinking.remove(); add('msg user', d === 'confirm' ? 'Yes, please go ahead.' : "No, please don't change anything.");
+        showReply(r);
+      } catch (e) { thinking.textContent = '⚠ ' + e.message; }
+      $('send').disabled = false;
+    };
+    yes.onclick = () => decide('confirm'); no.onclick = () => decide('discard');
+    box.append(yes, no); $('chat').append(box); $('chat').scrollTop = 1e9;
+  }
+  refreshOffice();
+  showSuggestions();
 }
 
 async function send(text) {
@@ -87,12 +117,8 @@ async function send(text) {
   try {
     const out = await api('/chat', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({message:text, session_id:sessionId, guard:$('guard').checked})});
-    thinking.remove(); sessionId = out.session_id; lastOut = out;
-    for (const a of out.actions) if (a.is_write || a.outcome !== 'executed')
-      add('chip ' + a.outcome, `${LABEL[a.outcome]} · ${a.tool}${a.rule ? ' · ' + a.rule : ''}`);
-    add('msg cora', out.reply);
-    refreshOffice();
-    showSuggestions();
+    thinking.remove(); document.querySelectorAll('.confirm').forEach(b => b.remove());
+    showReply(out);
   } catch (e) { thinking.textContent = '⚠ ' + e.message; }
   $('send').disabled = false; $('input').focus();
 }
@@ -109,7 +135,7 @@ async function refreshOffice() {
     const changed = baseStatus[o.order_id] !== o.status;
     html += `<div class="order"><b>${esc(o.order_id)}</b> · status <span class="status ${changed ? 'changed' : ''}">${esc(o.status)}</span>${changed ? ` <span class="muted">(was ${esc(baseStatus[o.order_id])})</span>` : ''}<br><span class="muted">${o.items.map(i => esc(i.name) + ' $' + i.price).join(' · ')}</span></div>`;
   }
-  html += `</div><div class="sec"><h3>Action log</h3><div class="muted" style="margin-bottom:6px">${aud.summary.executed} done · ${aud.summary.blocked} blocked · ${aud.summary.would_block} policy breaks · ${aud.summary.error} failed</div>`;
+  html += `</div><div class="sec"><h3>Action log</h3><div class="muted" style="margin-bottom:6px">${aud.summary.executed} done · ${aud.summary.pending} held for confirmation · ${aud.summary.blocked} blocked · ${aud.summary.would_block} policy breaks · ${aud.summary.error} failed</div>`;
   for (const e of aud.entries.slice().reverse())
     html += `<div class="entry ${e.outcome}"><b>${LABEL[e.outcome]}</b> · turn ${e.turn} · <code>${esc(e.tool)}(${esc(JSON.stringify(e.arguments))})</code>${e.rule ? `<br><b>${esc(e.rule)}</b>: ${esc(e.reason)}` : ''}</div>`;
   $('office').innerHTML = html + '</div>';
@@ -129,7 +155,7 @@ function suggestionsFor(out) {
   const sc = activeScript !== null ? SCRIPTS[activeScript] : null;
   const who = (sc && sc.customer) || CUSTOMERS[0] || {};
   const next = sc ? sc.messages[step] : null;
-  const asksReason = /\breason\b|\bwhy\b/i.test(reply) && !/\b(shall i proceed|go ahead|yes\s*\/\s*no)\b/i.test(reply);
+  const asksReason = reply.includes('?') && /\breason\b|\bwhy\b/i.test(reply) && !/\b(shall i proceed|go ahead|yes\s*\/\s*no)\b/i.test(reply);
   const asksOrder = /order (id|number)|which order/i.test(reply) && !/#W\d{7}/.test(reply);
   if (!out.verified_user && /e-?mail|zip/i.test(reply) && who.email)
     return [`My email is ${who.email}`, `I'm ${who.name}, zip ${who.zip}`];

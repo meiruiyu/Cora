@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -80,6 +80,11 @@ class SessionRequest(BaseModel):
     guard: bool = True
 
 
+class ConfirmRequest(BaseModel):
+    action_id: str = Field(..., examples=["pa_3f2a1c"])
+    decision: Literal["confirm", "discard"] = Field(..., examples=["confirm"])
+
+
 class CheckRequest(BaseModel):
     tool: str = Field(..., examples=["cancel_pending_order"])
     arguments: dict[str, Any] = Field(default_factory=dict, examples=[{"order_id": "#W3288665", "reason": "no longer needed"}])
@@ -123,11 +128,27 @@ def chat(req: ChatRequest) -> dict[str, Any]:
     return out
 
 
+@app.post("/sessions/{session_id}/confirm", tags=["chat"])
+def confirm(session_id: str, req: ConfirmRequest) -> dict[str, Any]:
+    """Confirm or discard the change the server is holding for this customer.
+
+    A confirmed change runs exactly as it was proposed (after every rule is
+    checked again); the language model is not involved. Same response shape as /chat."""
+    s = get_session(session_id)
+    try:
+        out = s.decide(req.action_id, req.decision)
+    except KeyError:
+        raise HTTPException(409, "No change with that id is waiting for confirmation (it may have expired).")
+    out["guard"] = s.guard_enabled
+    return out
+
+
 @app.get("/sessions/{session_id}", tags=["chat"])
 def session_info(session_id: str) -> dict[str, Any]:
     s = get_session(session_id)
     return {"session_id": s.id, "guard": s.guard_enabled, "verified_user": s.guard.state.user_id,
-            "transferred": s.transferred, "touched_orders": s.touched_orders, "transcript": s.transcript()}
+            "transferred": s.transferred, "touched_orders": s.touched_orders,
+            "pending_action": s.pending_public(), "transcript": s.transcript()}
 
 
 @app.post("/sessions/{session_id}/reset", tags=["chat"])
@@ -144,7 +165,8 @@ def audit(session_id: str) -> dict[str, Any]:
     """Every action Cora took, was blocked from taking, or that failed, with the policy rule involved."""
     s = get_session(session_id)
     entries = [a.as_dict() for a in s.audit]
-    summary = {k: sum(e["outcome"] == k for e in entries) for k in ("executed", "blocked", "error", "would_block")}
+    summary = {k: sum(e["outcome"] == k for e in entries)
+               for k in ("executed", "blocked", "error", "would_block", "pending", "discarded")}
     return {"session_id": s.id, "guard": s.guard_enabled, "summary": summary, "entries": entries}
 
 

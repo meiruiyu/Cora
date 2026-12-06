@@ -17,7 +17,10 @@ What we add on top of an off-the-shelf model:
    checked against 14 rules taken from the store policy; anything not allowed is blocked, explained to the
    customer and logged. It covers rules the order system itself does not enforce (identity check, own orders only,
    explicit confirmation, one customer per chat, one item change per order).
-3. **An API and demo.** FastAPI service in one Docker container, with a web page showing the customer chat next to
+3. **Server-held confirmation.** A change that is allowed except for the customer's "yes" is not run: the
+   server stores the exact action, asks the customer, and runs that stored action only after the customer
+   confirms it (typing "yes" or clicking Confirm). The model can never confirm on the customer's behalf.
+4. **An API and demo.** FastAPI service in one Docker container, with a web page showing the customer chat next to
    a "back office" view of order changes and the action log.
 
 ```
@@ -63,6 +66,7 @@ The model runs on CPU, so a reply takes roughly 5–60 seconds depending on the 
 | POST | `/chat` | Send a customer message (new or existing session); returns reply + actions taken/blocked |
 | POST | `/sessions` | Start a session (`guard: false` = regular chatbot for comparison) |
 | GET | `/sessions/{id}` | Verified customer, orders touched, transcript |
+| POST | `/sessions/{id}/confirm` | Confirm or discard the change the server is holding (`pending_action`) |
 | POST | `/sessions/{id}/reset` | Restart conversation and store data |
 | GET | `/audit/{id}` | Every action: executed / blocked / failed, with the policy rule |
 | GET | `/orders/{order_id}` | Order details (`?session_id=` to see changes made in a session) |
@@ -70,7 +74,7 @@ The model runs on CPU, so a reply takes roughly 5–60 seconds depending on the 
 | GET | `/policy` · POST `/policy/check` | Rules, and a model-free check of a proposed action |
 | GET | `/health` · `/demo/customers` | Status; demo customers and scripts |
 
-Front-end integration guide: [`docs/API.md`](docs/API.md).
+Front-end integration guide: [`docs/API.md`](docs/API.md) · design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · rule ↔ policy sentence: [`docs/POLICY_MAPPING.md`](docs/POLICY_MAPPING.md). Common commands: `make test`, `make run-7b`, `make docker`, `make smoke`.
 
 ## Run without Docker (development)
 ```bash
@@ -79,7 +83,7 @@ pip install -r requirements-dev.txt
 # install Ollama (https://ollama.com), then:
 ollama pull qwen2.5:1.5b
 CORA_MODEL=qwen2.5:1.5b uvicorn api.main:app --reload --port 8000
-python -m pytest -q             # 24 tests, no model needed
+python -m pytest -q             # 30 tests, no model needed
 ```
 Other backends: `CORA_BACKEND=hf CORA_MODEL=Qwen/Qwen2.5-1.5B-Instruct CORA_ADAPTER=training/outputs/sft`
 (transformers + LoRA), or `CORA_BACKEND=openai CORA_MODEL=gpt-4o-mini` (needs `OPENAI_API_KEY`).
@@ -122,6 +126,8 @@ Dockerfile · docker-compose.yml · scripts/start.sh · models/MODEL
 * **τ-bench historical trajectories** — Yao et al. (2024), arXiv:2406.12045, github.com/sierra-research/tau-bench (MIT). Training conversations and commercial baseline.
 * **ABCD** — Chen et al. (2021), NAACL, arXiv:2104.00783, github.com/asappresearch/abcd (MIT). Request-mix analysis.
 * **Qwen2.5-1.5B-Instruct** — Qwen team (Apache 2.0).
+
+Licence texts of the datasets: `data/licenses/`.
 
 ## Team
 * **Meirui Yu** — back end: store and policy guard, agent loop, fine-tuning, evaluation, API, Docker.

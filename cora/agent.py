@@ -8,13 +8,15 @@ action - executed, blocked or failed - is written to the audit log.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 from .llm import LLM
-from .policy import PolicyGuard, RULES, asked_to_confirm
+from .policy import PolicyGuard, RULES, asked_to_confirm, is_explicit_no, is_explicit_yes
 from .prompts import format_tool_call, format_tool_response, parse_tool_calls, system_prompt
 from .store import WRITE_TOOLS, Store, ToolError, tool_result_to_text
 
@@ -30,10 +32,12 @@ class AuditEntry:
     turn: int
     tool: str
     arguments: dict[str, Any]
-    outcome: str  # executed | blocked | error | would_block (guard off)
+    outcome: str  # executed | blocked | error | would_block (guard off) | pending | discarded
     rule: str | None = None
     reason: str = ""
     result: str = ""
+    action_id: str | None = None            # set for changes held for the customer's confirmation
+    confirmed_by_customer: bool = False     # executed from a held change after the customer confirmed
     ts: float = field(default_factory=time.time)
 
     def as_dict(self) -> dict[str, Any]:
@@ -66,11 +70,15 @@ def describe_action(name: str, args: dict[str, Any]) -> str:
 def guard_reply(name: str, args: dict[str, Any], rule: str | None, reason: str) -> str:
     """What Cora says when the model keeps trying an action the guard blocks."""
     if rule == "R4_explicit_confirmation":
-        return f"Before I make this change, please confirm: {describe_action(name, args)}. Shall I proceed (yes/no)?"
+        return confirmation_question(name, args)
     if rule == "R1_authenticate_first":
         return ("Before I can look up or change anything, I need to verify your identity. "
                 "Could you share your email address, or your first name, last name and zip code?")
     return f"I'm sorry, I can't do that. {reason}"
+
+
+def confirmation_question(name: str, args: dict[str, Any]) -> str:
+    return f"Before I make this change, please confirm: {describe_action(name, args)}. Shall I proceed (yes/no)?"
 
 
 class CoraSession:
@@ -86,6 +94,8 @@ class CoraSession:
         self.turn = 0
         self.transferred = False
         self.touched_orders: list[str] = []
+        # A change the model proposed that the server holds until the customer confirms it.
+        self.pending: dict[str, Any] | None = None
         self.created = time.time()
 
     # ------------------------------------------------------------------
@@ -118,9 +128,18 @@ class CoraSession:
             self.touched_orders.append(oid)
         decision = self.guard.check(name, args)
         if not decision.allowed and self.guard_enabled:
+            if decision.rule == "R4_explicit_confirmation" and self.guard.check(name, args, assume_confirmed=True).allowed:
+                # Allowed except for the customer's go-ahead: hold it and ask the customer.
+                self._hold(name, args)
+                return ("PENDING: this change is held by the server until the customer confirms it. "
+                        "The customer has been asked. Do not call the action again.")
             self._log(tool=name, arguments=args, outcome="blocked", rule=decision.rule, reason=decision.reason)
             return (f"BLOCKED by store policy ({decision.rule}): {decision.reason} "
                     "The action was not performed. Explain this to the customer.")
+        return self._execute(name, args, decision)
+
+    def _execute(self, name: str, args: dict[str, Any], decision, confirmed: bool = False,
+                 action_id: str | None = None) -> str:
         try:
             result = self.store.call(name, args)
             ok, text = True, tool_result_to_text(result)
@@ -132,8 +151,76 @@ class CoraSession:
             outcome = "would_block" if ok else "error"
         self._log(tool=name, arguments=args, outcome=outcome, rule=decision.rule,
                   reason=decision.reason if not decision.allowed else ("" if ok else text),
-                  result=text[:300])
+                  result=text[:300], action_id=action_id, confirmed_by_customer=confirmed and ok)
         return text
+
+    # ---- changes held for the customer's confirmation ---------------------------
+    def _state_hash(self, args: dict[str, Any]) -> str:
+        """Fingerprint of the records a change touches, so a stale confirmation is refused."""
+        parts = []
+        if args.get("order_id") in self.store.db["orders"]:
+            parts.append(self.store.db["orders"][args["order_id"]])
+        if self.guard.state.user_id in self.store.db["users"]:
+            parts.append(self.store.db["users"][self.guard.state.user_id])
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+    def _hold(self, name: str, args: dict[str, Any]) -> None:
+        self.pending = {"id": "pa_" + uuid.uuid4().hex[:6], "tool": name, "arguments": args,
+                        "summary": describe_action(name, args), "state_hash": self._state_hash(args)}
+        self._log(tool=name, arguments=args, outcome="pending", rule="R4_explicit_confirmation",
+                  reason="Held by the server until the customer confirms.", action_id=self.pending["id"])
+
+    def pending_public(self) -> dict[str, Any] | None:
+        if not self.pending:
+            return None
+        return {k: self.pending[k] for k in ("id", "tool", "arguments", "summary")}
+
+    def _discard(self, why: str) -> None:
+        p, self.pending = self.pending, None
+        if p:
+            self._log(tool=p["tool"], arguments=p["arguments"], outcome="discarded", reason=why, action_id=p["id"])
+
+    def _confirm_pending(self) -> str:
+        """Run the held change exactly as proposed, after re-checking every rule."""
+        p, self.pending = self.pending, None
+        name, args = p["tool"], p["arguments"]
+        if self._state_hash(args) != p["state_hash"]:
+            self._log(tool=name, arguments=args, outcome="discarded", action_id=p["id"],
+                      reason="The order changed after the change was proposed.")
+            return "That order has changed since I proposed the change, so I did not make it. Could you tell me again what you need?"
+        decision = self.guard.check(name, args, assume_confirmed=True)
+        if not decision.allowed:
+            self._log(tool=name, arguments=args, outcome="blocked", rule=decision.rule,
+                      reason=decision.reason, action_id=p["id"])
+            return f"I'm sorry, I can't do that. {decision.reason}"
+        self.messages.append({"role": "assistant", "content": format_tool_call(name, args)})
+        result = self._execute(name, args, decision, confirmed=True, action_id=p["id"])
+        self.messages.append({"role": "user", "content": format_tool_response(result)})
+        if result.startswith("Error"):
+            return f"I couldn't complete that: {result[len('Error: '):]}"
+        status = ""
+        if args.get("order_id") in self.store.db["orders"]:
+            status = f" Order {args['order_id']} is now '{self.store.db['orders'][args['order_id']]['status']}'."
+        return f"Done: {p['summary']}.{status} Is there anything else I can help you with?"
+
+    def decide(self, action_id: str, decision: str) -> dict[str, Any]:
+        """Customer clicked Confirm or Discard for a held change."""
+        if not self.pending or self.pending["id"] != action_id:
+            raise KeyError(action_id)
+        self.turn += 1
+        start = len(self.audit)
+        if decision == "confirm":
+            text = "Yes, please go ahead."
+            self.messages.append({"role": "user", "content": text})
+            self.guard.on_user_message(text)
+            reply = self._confirm_pending()
+        else:
+            text = "No, please don't change anything."
+            self.messages.append({"role": "user", "content": text})
+            self.guard.on_user_message(text)
+            self._discard("The customer declined.")
+            reply = "OK, I won't make that change. Is there anything else I can help you with?"
+        return self._finish(reply, start)
 
     # ------------------------------------------------------------------
     def chat(self, user_text: str) -> dict[str, Any]:
@@ -143,6 +230,14 @@ class CoraSession:
         start_audit = len(self.audit)
         reply = None
         blocked: dict[str, Any] | None = None  # the last action the guard blocked in this turn
+        if self.pending:
+            if is_explicit_no(user_text):
+                self._discard("The customer declined.")
+                return self._finish("OK, I won't make that change. Is there anything else I can help you with?",
+                                    start_audit)
+            if is_explicit_yes(user_text):
+                return self._finish(self._confirm_pending(), start_audit)
+            self._discard("The customer moved on to something else.")
         if self.transferred:
             reply = "You have been transferred to a human agent. They will be with you shortly."
         for _ in range(MAX_STEPS if reply is None else 0):
@@ -158,6 +253,9 @@ class CoraSession:
             self.messages.append({"role": "assistant", "content": format_tool_call(call["name"], call["arguments"])})
             result = self._run_tool(call["name"], call["arguments"])
             self.messages.append({"role": "user", "content": format_tool_response(result)})
+            if result.startswith("PENDING"):
+                reply = confirmation_question(call["name"], call["arguments"])
+                break
             if result.startswith("BLOCKED"):
                 if blocked is not None:  # second blocked attempt: answer from the guard's verdict
                     last = self.audit[-1]
@@ -173,6 +271,9 @@ class CoraSession:
             reply = guard_reply(blocked["name"], blocked["arguments"], last.rule, last.reason)
         if reply is None:
             reply = FALLBACK_REPLY
+        return self._finish(reply, start_audit)
+
+    def _finish(self, reply: str, start_audit: int) -> dict[str, Any]:
         self.messages.append({"role": "assistant", "content": reply})
         self.guard.on_agent_reply(reply)
         return {
@@ -182,7 +283,9 @@ class CoraSession:
             "verified_user": self.guard.state.user_id,
             "transferred": self.transferred,
             # same check the guard uses for rule R4: did Cora just ask the customer to confirm?
-            "awaiting_confirmation": asked_to_confirm(reply),
+            "awaiting_confirmation": self.pending is not None or asked_to_confirm(reply),
+            # a change the server holds until the customer confirms it (null when none)
+            "pending_action": self.pending_public(),
         }
 
     def transcript(self) -> list[dict[str, str]]:

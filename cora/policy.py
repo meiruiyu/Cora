@@ -55,6 +55,17 @@ def asked_to_confirm(agent_reply: str | None) -> bool:
     return bool(agent_reply and _ASK.search(agent_reply))
 
 
+_NO_ANY = re.compile(r"\b(don'?t (change|do)|do not (change|do)|discard|never ?mind|forget it|cancel that)\b", re.I)
+
+
+def is_explicit_no(text: str | None) -> bool:
+    """True when the customer declines a change ("no", "don't change anything")."""
+    if not text:
+        return False
+    t = re.sub(r"no longer", "", text, flags=re.I)
+    return bool(_NO_START.search(t) or _NO_ANY.search(t))
+
+
 # Rule ids, with the policy sentence each one enforces.
 RULES: dict[str, str] = {
     "R1_authenticate_first": "Authenticate the user (email, or name + zip) before looking up or changing their account.",
@@ -118,15 +129,18 @@ class PolicyGuard:
             self.state.locked_orders.add(args.get("order_id", ""))
 
     # ---- the check -------------------------------------------------------------
-    def check(self, name: str, args: dict[str, Any]) -> Decision:
+    def check(self, name: str, args: dict[str, Any], assume_confirmed: bool = False) -> Decision:
+        """assume_confirmed=True checks every rule except R4 - used to decide whether
+        a change may be put to the customer for confirmation, and when the customer
+        confirms a change the server is holding."""
         try:
-            return self._check(name, args or {})
+            return self._check(name, args or {}, assume_confirmed)
         except ToolError as e:
             return _block("R14_valid_request", str(e))
         except Exception as e:  # noqa: BLE001 - malformed arguments from the model
             return _block("R14_valid_request", f"Malformed request: {e}")
 
-    def _check(self, name: str, args: dict[str, Any]) -> Decision:
+    def _check(self, name: str, args: dict[str, Any], assume_confirmed: bool = False) -> Decision:
         st, db = self.state, self.store
         if name not in READ_TOOLS | WRITE_TOOLS | {"transfer_to_human_agents"}:
             return _block("R14_valid_request", f"'{name}' is not an action Cora can take.")
@@ -165,11 +179,11 @@ class PolicyGuard:
             return Decision(True)
 
         # ---- write actions -----------------------------------------------------
-        if not asked_to_confirm(st.last_agent_reply):
+        if not assume_confirmed and not asked_to_confirm(st.last_agent_reply):
             return _block("R4_explicit_confirmation",
                           "Cora has not listed this change and asked the customer to confirm it yet. "
                           "List the details and ask for a 'yes' first.")
-        if not is_explicit_yes(st.last_user_message):
+        if not assume_confirmed and not is_explicit_yes(st.last_user_message):
             return _block("R4_explicit_confirmation",
                           "The customer has not explicitly confirmed this change. "
                           "List the details and ask for a 'yes' first.")
