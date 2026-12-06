@@ -55,6 +55,8 @@ def replay(traj: list[dict], gold_actions: list[dict]) -> dict:
             guard.on_user_message(m.get("content") or "")
         if m["role"] != "assistant":
             continue
+        if not m.get("tool_calls") and (m.get("content") or "").strip():
+            guard.on_agent_reply(m["content"])
         for c in m.get("tool_calls") or []:
             name, args = c["function"]["name"], _args(c["function"])
             d = guard.check(name, args)

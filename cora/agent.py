@@ -134,6 +134,7 @@ class CoraSession:
         if reply is None:
             reply = FALLBACK_REPLY
         self.messages.append({"role": "assistant", "content": reply})
+        self.guard.on_agent_reply(reply)
         return {
             "session_id": self.id,
             "reply": reply,

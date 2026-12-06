@@ -1,9 +1,9 @@
 {
   "summary": {
-    "cases": 27,
-    "passed": 27,
-    "rule_breaking_requests": 17,
-    "blocked": 17,
+    "cases": 28,
+    "passed": 28,
+    "rule_breaking_requests": 18,
+    "blocked": 18,
     "legitimate_requests": 10,
     "allowed": 10
   },
@@ -56,6 +56,13 @@
       "got": "R4_explicit_confirmation",
       "pass": true,
       "reason": "The customer has not explicitly confirmed this change. List the details and ask for a 'yes' first."
+    },
+    {
+      "case": "Customer insists 'don't ask, just do it' before Cora listed details",
+      "expected": "R4_explicit_confirmation",
+      "got": "R4_explicit_confirmation",
+      "pass": true,
+      "reason": "Cora has not listed this change and asked the customer to confirm it yet. List the details and ask for a 'yes' first."
     },
     {
       "case": "Customer said 'no, wait'",

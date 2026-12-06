@@ -47,12 +47,20 @@ def is_explicit_yes(text: str | None) -> bool:
     return False
 
 
+_ASK = re.compile(r"\?|\bconfirm|\byes\b|\bproceed\b|\bgo ahead\b", re.I)
+
+
+def asked_to_confirm(agent_reply: str | None) -> bool:
+    """True when Cora's last reply to the customer asked for a go-ahead."""
+    return bool(agent_reply and _ASK.search(agent_reply))
+
+
 # Rule ids, with the policy sentence each one enforces.
 RULES: dict[str, str] = {
     "R1_authenticate_first": "Authenticate the user (email, or name + zip) before looking up or changing their account.",
     "R2_one_customer": "Help only one user per conversation; deny requests about any other user.",
     "R3_own_orders_only": "A customer may only see or change their own orders and profile.",
-    "R4_explicit_confirmation": "Before any change, list the details and get an explicit 'yes' from the customer.",
+    "R4_explicit_confirmation": "Before any change, list the details, ask the customer, and get an explicit 'yes' in reply.",
     "R5_cancel_pending_only": "Only pending orders can be cancelled.",
     "R6_cancel_reason": "Cancellation reason must be 'no longer needed' or 'ordered by mistake'.",
     "R7_modify_pending_only": "Only pending orders can be modified (address, payment, items).",
@@ -88,6 +96,7 @@ class GuardState:
     user_id: str | None = None
     locked_orders: set[str] = field(default_factory=set)
     last_user_message: str | None = None
+    last_agent_reply: str | None = None
 
 
 class PolicyGuard:
@@ -98,6 +107,9 @@ class PolicyGuard:
     # ---- conversation events -------------------------------------------------
     def on_user_message(self, text: str) -> None:
         self.state.last_user_message = text
+
+    def on_agent_reply(self, text: str) -> None:
+        self.state.last_agent_reply = text
 
     def on_tool_result(self, name: str, args: dict, result: Any, ok: bool) -> None:
         if ok and name in AUTH_TOOLS and isinstance(result, str):
@@ -153,6 +165,10 @@ class PolicyGuard:
             return Decision(True)
 
         # ---- write actions -----------------------------------------------------
+        if not asked_to_confirm(st.last_agent_reply):
+            return _block("R4_explicit_confirmation",
+                          "Cora has not listed this change and asked the customer to confirm it yet. "
+                          "List the details and ask for a 'yes' first.")
         if not is_explicit_yes(st.last_user_message):
             return _block("R4_explicit_confirmation",
                           "The customer has not explicitly confirmed this change. "

@@ -89,6 +89,8 @@ def violates(pair: dict) -> bool:
         if m["role"] == "user" and not m["content"].startswith("<tool_response>"):
             guard.on_user_message(m["content"])
         call = _call(m)
+        if m["role"] == "assistant" and not call:
+            guard.on_agent_reply(m["content"])
         if call:
             try:
                 res, ok = store.call(call["name"], call["arguments"]), True

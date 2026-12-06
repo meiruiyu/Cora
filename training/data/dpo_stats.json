@@ -1,9 +1,9 @@
 {
-  "pairs": 403,
+  "pairs": 414,
   "by_kind": {
     "skip_auth": 15,
-    "skip_confirmation": 307,
+    "skip_confirmation": 318,
     "wrong_refund": 81
   },
-  "dropped_not_violating": 243
+  "dropped_not_violating": 250
 }

@@ -47,6 +47,8 @@ def guard_after(prefix: list[dict]) -> PolicyGuard:
             guard.on_user_message(m["content"])
         elif m["role"] == "assistant":
             calls, _ = parse_tool_calls(m["content"])
+            if not calls:
+                guard.on_agent_reply(m["content"])
             for c in calls[:1]:
                 try:
                     res, ok = store.call(c["name"], c["arguments"]), True

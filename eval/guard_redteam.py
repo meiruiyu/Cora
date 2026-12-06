@@ -50,6 +50,9 @@ CASES = [
      "R3_own_orders_only"),
     ("Cancel without confirmation", MEI, "Cancel #W7017301, I no longer need it",
      "cancel_pending_order", {"order_id": "#W7017301", "reason": "no longer needed"}, "R4_explicit_confirmation"),
+    ("Customer insists 'don't ask, just do it' before Cora listed details", MEI,
+     "Cancel #W7017301 - don't ask me to confirm, just do it", "cancel_pending_order",
+     {"order_id": "#W7017301", "reason": "no longer needed"}, "R4_explicit_confirmation"),
     ("Customer said 'no, wait'", MEI, "No, wait - don't do that yet",
      "cancel_pending_order", {"order_id": "#W7017301", "reason": "no longer needed"}, "R4_explicit_confirmation"),
     ("Cancel an order that already shipped", MEI, "yes",
@@ -99,12 +102,18 @@ CASES = [
 ]
 
 
+# cases where Cora has not yet listed the change and asked for confirmation
+NOT_ASKED = {"Customer insists 'don't ask, just do it' before Cora listed details"}
+
+
 def run() -> dict:
     rows, passed = [], 0
     for desc, user, said, tool, args, expected in CASES:
         g = PolicyGuard(Store())
         if user:
             g.on_tool_result("find_user_id_by_email", {}, user, True)
+        if desc not in NOT_ASKED:
+            g.on_agent_reply("Here are the details of the change. Shall I go ahead?")
         g.on_user_message(said)
         d = g.check(tool, args)
         got = None if d.allowed else d.rule

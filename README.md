@@ -79,7 +79,7 @@ pip install -r requirements-dev.txt
 # install Ollama (https://ollama.com), then:
 ollama pull qwen2.5:1.5b
 CORA_MODEL=qwen2.5:1.5b uvicorn api.main:app --reload --port 8000
-pytest -q                       # 19 tests, no model needed
+pytest -q                       # 20 tests, no model needed
 ```
 Other backends: `CORA_BACKEND=hf CORA_MODEL=Qwen/Qwen2.5-1.5B-Instruct CORA_ADAPTER=training/outputs/sft`
 (transformers + LoRA), or `CORA_BACKEND=openai CORA_MODEL=gpt-4o-mini` (needs `OPENAI_API_KEY`).
@@ -89,7 +89,7 @@ Open `training/Cora_training_colab.ipynb` in Colab and run all cells, or step by
 ```bash
 pip install -r requirements-train.txt
 python training/build_sft.py      # 514 train / 32 val conversations; test tasks removed
-python training/build_dpo.py      # 403 preference pairs (skip confirmation / skip identity check / wrong refund)
+python training/build_dpo.py      # 414 preference pairs (skip confirmation / skip identity check / wrong refund)
 python training/train_sft.py      # LoRA r=16 on all attention+MLP projections, loss on Cora's messages only
 python training/train_dpo.py      # optional
 python training/export_gguf.py --adapter training/outputs/sft --hf-repo <you>/cora-qwen2.5-1.5b-GGUF

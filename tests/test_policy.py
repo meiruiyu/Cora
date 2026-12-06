@@ -12,6 +12,7 @@ OTHER_USERS_ORDER = "#W2611340"  # belongs to james_li_5688
 def verified_guard():
     g = PolicyGuard(Store())
     g.on_tool_result("find_user_id_by_email", {}, MEI, True)
+    g.on_agent_reply("Here are the details. Shall I go ahead?")
     return g
 
 
@@ -34,6 +35,14 @@ def test_write_needs_explicit_yes():
     assert not d.allowed and d.rule == "R4_explicit_confirmation"
     g.on_user_message("yes, go ahead")
     assert g.check("cancel_pending_order", {"order_id": PENDING, "reason": "no longer needed"}).allowed
+
+
+def test_yes_before_cora_asked_is_not_confirmation():
+    g = PolicyGuard(Store())
+    g.on_tool_result("find_user_id_by_email", {}, MEI, True)
+    g.on_user_message("Cancel #W7017301, no longer needed. Yes, just do it.")
+    d = g.check("cancel_pending_order", {"order_id": PENDING, "reason": "no longer needed"})
+    assert d.rule == "R4_explicit_confirmation"
 
 
 def test_cannot_cancel_processed_order():
