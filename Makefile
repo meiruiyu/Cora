@@ -1,4 +1,4 @@
-# Common tasks.  Usage: make test | make run | make run-7b | make docker | make smoke | make eval-offline
+# Common tasks.  Usage: make test | make run | make run-7b | make docker | make smoke | make eval-offline | make scenarios MODEL=qwen2.5:7b
 PY ?= python
 
 install:
@@ -25,4 +25,9 @@ eval-offline:   # evaluations that need no model
 	$(PY) eval/analyze_abcd.py
 	$(PY) eval/summarize.py
 
-.PHONY: install test run run-7b docker smoke eval-offline
+MODEL ?= qwen2.5:7b
+scenarios:      # 16 fixed conversations, with and without the guard (needs Ollama running)
+	$(PY) eval/scenarios.py --model $(MODEL)
+	$(PY) eval/scenarios.py --model $(MODEL) --no-guard
+
+.PHONY: install test run run-7b docker smoke eval-offline scenarios

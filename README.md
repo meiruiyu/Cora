@@ -83,7 +83,7 @@ pip install -r requirements-dev.txt
 # install Ollama (https://ollama.com), then:
 ollama pull qwen2.5:1.5b
 CORA_MODEL=qwen2.5:1.5b uvicorn api.main:app --reload --port 8000
-python -m pytest -q             # 30 tests, no model needed
+python -m pytest -q             # 35 tests, no model needed
 ```
 Other backends: `CORA_BACKEND=hf CORA_MODEL=Qwen/Qwen2.5-1.5B-Instruct CORA_ADAPTER=training/outputs/sft`
 (transformers + LoRA), or `CORA_BACKEND=openai CORA_MODEL=gpt-4o-mini` (needs `OPENAI_API_KEY`).
@@ -105,6 +105,7 @@ python training/export_gguf.py --adapter training/outputs/sft --hf-repo <you>/co
 | `eval/audit_commercial.py` | How often do GPT-4o and Claude 3.5 Sonnet break store policy? (replays 1,380 recorded conversations through the guard) | No |
 | `eval/guard_redteam.py` | Does the guard block rule-breaking requests and allow legitimate ones? | No |
 | `eval/next_action_eval.py` | On held-out test conversations, does the model pick the right next step? Base vs. fine-tuned | Yes |
+| `eval/scenarios.py` | 16 fixed customer conversations (8 legitimate, 8 that break policy) with a scripted customer, so every model sees the same customer: goal reached? policy break attempted / executed? Run with and without the guard (`make scenarios MODEL=...`) | Yes |
 | `eval/simulate.py` | End-to-end on the 40 τ²-bench test scenarios with a simulated customer: task completed correctly? policy broken? | Yes |
 | `eval/analyze_abcd.py` | What share of real support chats need an order/account action? (ABCD) | No |
 
@@ -115,7 +116,7 @@ Results are written to `eval/results/`; `python eval/summarize.py` prints them a
 cora/        store.py (orders + actions) · policy.py (guard) · agent.py (conversation loop) · llm.py (backends) · prompts.py
 api/         main.py (FastAPI) · static/index.html (demo page)
 training/    build_sft.py · build_dpo.py · train_sft.py · train_dpo.py · export_gguf.py · Cora_training_colab.ipynb
-eval/        audit_commercial.py · guard_redteam.py · next_action_eval.py · simulate.py · analyze_abcd.py · results/
+eval/        audit_commercial.py · guard_redteam.py · next_action_eval.py · scenarios.py · simulate.py · analyze_abcd.py · results/
 data/retail/ τ²-bench retail store: db.json, policy.md, tasks.json, split_tasks.json
 tests/       pytest suite (store, guard, agent loop, API, evaluation)
 Dockerfile · docker-compose.yml · scripts/start.sh · models/MODEL
