@@ -77,6 +77,29 @@ class MaskedLossTrainer(Trainer):
         return (loss, out) if return_outputs else loss
 
 
+def use_memory_efficient_attention(dtype) -> None:
+    """Make attention run without storing the (heads x tokens x tokens) score matrix.
+
+    Qwen2.5 shares each key/value head across 6 query heads (GQA). With no attention mask,
+    transformers asks PyTorch for its GQA mode, which only the FlashAttention kernel (A100/H100)
+    and the plain "math" kernel support. A T4 has no FlashAttention, so PyTorch silently used the
+    math kernel and stored the full score matrix (3 GiB for an 8k-token conversation). Expanding
+    the key/value heads ourselves lets the memory-efficient kernel run on a T4 instead.
+    """
+    import transformers.integrations.sdpa_attention as sdpa
+    sdpa.use_gqa_in_sdpa = lambda attention_mask, key: False
+    if not torch.cuda.is_available():
+        return
+    q = torch.randn(1, 12, 256, 128, device="cuda", dtype=dtype, requires_grad=True)
+    try:  # forbid the math kernel, but only if the memory-efficient one really works here
+        torch.backends.cuda.enable_math_sdp(False)
+        torch.nn.functional.scaled_dot_product_attention(q, q, q, is_causal=True).sum().backward()
+        print("attention: memory-efficient kernel")
+    except RuntimeError as e:
+        torch.backends.cuda.enable_math_sdp(True)
+        print(f"warning: memory-efficient attention not available ({e}); try --max-len 6144")
+
+
 class ListDataset(torch.utils.data.Dataset):
     def __init__(self, rows):
         self.rows = rows
@@ -127,6 +150,7 @@ def main() -> None:
     bf16 = cuda and torch.cuda.is_bf16_supported()
     fp16 = cuda and not bf16
     dtype = torch.bfloat16 if bf16 else (torch.float16 if fp16 else torch.float32)
+    use_memory_efficient_attention(dtype)
     model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=dtype,
                                                  attn_implementation="sdpa")
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
