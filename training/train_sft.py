@@ -52,6 +52,33 @@ def encode(tok, messages: list[dict], max_len: int) -> dict:
     return {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"], "labels": labels}
 
 
+def windows(tok, messages: list[dict], max_len: int) -> list[list[dict]]:
+    """Split a long conversation into pieces that each fit in `max_len` tokens.
+
+    Every piece keeps the system prompt (policy + tools, ~3.8k tokens) and then a run of
+    consecutive (customer, Cora) exchanges; each of Cora's messages is trained on in exactly
+    one piece. This matches what Cora sees when serving: the agent keeps the system prompt and
+    only the most recent part of a long conversation (cora/agent.py, MAX_HISTORY_CHARS).
+    """
+    system, rest = messages[0], messages[1:]
+    units, cur = [], []  # unit = the customer/tool messages before one Cora message, plus that message
+    for m in rest:
+        cur.append(m)
+        if m["role"] == "assistant":
+            units.append(cur)
+            cur = []
+    n_tokens = lambda msgs: len(tok.apply_chat_template(msgs, tokenize=True))  # noqa: E731
+    out, piece = [], []
+    for u in units:
+        if piece and n_tokens([system] + piece + u) > max_len:
+            out.append([system] + piece)
+            piece = []
+        piece += u
+    if piece:
+        out.append([system] + piece)
+    return out
+
+
 class MaskedLossTrainer(Trainer):
     """Computes logits only where there is a target token.
 
@@ -117,7 +144,8 @@ def main() -> None:
     ap.add_argument("--train", default=str(ROOT / "training/data/sft_train.jsonl"))
     ap.add_argument("--val", default=str(ROOT / "training/data/sft_val.jsonl"))
     ap.add_argument("--out", default=str(ROOT / "training/outputs/sft"))
-    ap.add_argument("--max-len", type=int, default=8192)
+    ap.add_argument("--max-len", type=int, default=5120,
+                    help="tokens per training piece; long conversations are split into pieces")
     ap.add_argument("--max-samples", type=int, default=0, help="0 = all")
     ap.add_argument("--epochs", type=float, default=1.0)
     ap.add_argument("--lr", type=float, default=1e-4)
@@ -137,14 +165,16 @@ def main() -> None:
         train_rows = train_rows[: args.max_samples]
     val_rows = load_jsonl(Path(args.val)) if Path(args.val).exists() else []
     def build(rows):  # drop conversations whose assistant turns were all cut off by max_len
-        enc = [encode(tok, r["messages"], args.max_len) for r in rows]
+        pieces = [w for r in rows for w in windows(tok, r["messages"], args.max_len)]
+        enc = [encode(tok, w, args.max_len) for w in pieces]
         return ListDataset([e for e in enc if any(l != IGNORE for l in e["labels"])])
 
     train_ds = build(train_rows)
     val_ds = build(val_rows) if val_rows else None
     n_tok = sum(len(x["input_ids"]) for x in train_ds.rows)
     n_lab = sum(sum(l != IGNORE for l in x["labels"]) for x in train_ds.rows)
-    print(f"train conversations={len(train_ds)} tokens={n_tok:,} trained-on tokens={n_lab:,}")
+    print(f"train conversations={len(train_rows)} pieces={len(train_ds)} (max {args.max_len} tokens each) "
+          f"tokens={n_tok:,} trained-on tokens={n_lab:,}")
 
     cuda = torch.cuda.is_available()
     bf16 = cuda and torch.cuda.is_bf16_supported()
