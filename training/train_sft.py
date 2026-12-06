@@ -49,6 +49,27 @@ def encode(tok, messages: list[dict], max_len: int) -> dict:
     return {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"], "labels": labels}
 
 
+class MaskedLossTrainer(Trainer):
+    """Computes logits only where there is a target token.
+
+    A full-vocabulary logits tensor for an 8k-token conversation is ~5 GB in
+    fp32 (Qwen's vocabulary has 152k entries) and does not fit on a T4 next to
+    its gradient. Since the loss only covers Cora's own messages, we ask the
+    model for the logits at those positions only (`logits_to_keep` indices).
+    Batch size is 1.
+    """
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        labels = inputs.pop("labels")
+        targets = labels[:, 1:]
+        keep = (targets[0] != IGNORE).nonzero(as_tuple=True)[0]  # position t predicts token t+1
+        out = model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"],
+                    logits_to_keep=keep)
+        logits = out.logits[0].float()
+        loss = torch.nn.functional.cross_entropy(logits, targets[0, keep])
+        return (loss, out) if return_outputs else loss
+
+
 class ListDataset(torch.utils.data.Dataset):
     def __init__(self, rows):
         self.rows = rows
@@ -113,12 +134,13 @@ def main() -> None:
 
     targs = TrainingArguments(
         output_dir=args.out, num_train_epochs=args.epochs, learning_rate=args.lr,
-        per_device_train_batch_size=1, per_device_eval_batch_size=1, gradient_accumulation_steps=args.grad_accum,
+        per_device_train_batch_size=1, per_device_eval_batch_size=1,  # batch 1 is assumed by MaskedLossTrainer gradient_accumulation_steps=args.grad_accum,
         lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5, save_strategy="no",
+        prediction_loss_only=True,
         eval_strategy="epoch" if val_ds else "no", bf16=bf16, fp16=fp16, report_to="none",
         gradient_checkpointing=False, remove_unused_columns=False, seed=args.seed,
     )
-    trainer = Trainer(model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds,
+    trainer = MaskedLossTrainer(model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds,
                       data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=IGNORE))
     trainer.train()
     model.save_pretrained(args.out)
