@@ -16,6 +16,9 @@ import json
 import random
 from pathlib import Path
 
+import os
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import torch
 from peft import LoraConfig, get_peft_model
 from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq, Trainer,
@@ -56,14 +59,18 @@ class MaskedLossTrainer(Trainer):
     fp32 (Qwen's vocabulary has 152k entries) and does not fit on a T4 next to
     its gradient. Since the loss only covers Cora's own messages, we ask the
     model for the logits at those positions only (`logits_to_keep` indices).
-    Batch size is 1.
+    Batch size is 1, so no padding and no attention mask is needed.
     """
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         labels = inputs.pop("labels")
         targets = labels[:, 1:]
         keep = (targets[0] != IGNORE).nonzero(as_tuple=True)[0]  # position t predicts token t+1
-        out = model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"],
+        # With batch 1 there is no padding, so leave the mask out: attention then runs as a plain
+        # causal kernel that never stores the full (heads x tokens x tokens) score matrix.
+        # Passing an all-ones mask makes PyTorch fall back to that matrix (~2.3 GB at 7k tokens).
+        mask = inputs["attention_mask"]
+        out = model(input_ids=inputs["input_ids"], attention_mask=None if bool(mask.all()) else mask,
                     logits_to_keep=keep)
         logits = out.logits[0].float()
         loss = torch.nn.functional.cross_entropy(logits, targets[0, keep])
@@ -134,7 +141,8 @@ def main() -> None:
 
     targs = TrainingArguments(
         output_dir=args.out, num_train_epochs=args.epochs, learning_rate=args.lr,
-        per_device_train_batch_size=1, per_device_eval_batch_size=1,  # batch 1 is assumed by MaskedLossTrainer gradient_accumulation_steps=args.grad_accum,
+        per_device_train_batch_size=1, per_device_eval_batch_size=1,  # batch 1 is assumed by MaskedLossTrainer
+        gradient_accumulation_steps=args.grad_accum,
         lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5, save_strategy="no",
         prediction_loss_only=True,
         eval_strategy="epoch" if val_ds else "no", bf16=bf16, fp16=fp16, report_to="none",
