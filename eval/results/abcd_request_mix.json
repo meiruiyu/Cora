@@ -1,0 +1,48 @@
+{
+  "conversations": 10042,
+  "request_types": 96,
+  "avg_turns": 22.0,
+  "by_flow": {
+    "storewide_query": 1094,
+    "purchase_dispute": 1076,
+    "product_defect": 1070,
+    "account_access": 1048,
+    "single_item_query": 1045,
+    "order_issue": 1040,
+    "troubleshoot_site": 1026,
+    "shipping_issue": 1020,
+    "subscription_inquiry": 910,
+    "manage_account": 713
+  },
+  "top_subflows": {
+    "account_access/recover_username": 361,
+    "account_access/reset_2fa": 351,
+    "account_access/recover_password": 336,
+    "shipping_issue/status": 268,
+    "troubleshoot_site/credit_card": 266,
+    "shipping_issue/missing": 261,
+    "troubleshoot_site/search_results": 259,
+    "troubleshoot_site/shopping_cart": 251,
+    "troubleshoot_site/slow_speed": 250,
+    "shipping_issue/manage": 248,
+    "shipping_issue/cost": 243,
+    "product_defect/return_size": 191,
+    "subscription_inquiry/manage_dispute_bill": 190,
+    "subscription_inquiry/status_due_amount": 185,
+    "product_defect/return_color": 180,
+    "product_defect/refund_status": 179,
+    "subscription_inquiry/status_due_date": 178,
+    "product_defect/refund_update": 177,
+    "product_defect/refund_initiate": 176,
+    "product_defect/return_stain": 167
+  },
+  "share_needing_account_or_order_action": 0.5805,
+  "order_related_flows": [
+    "manage_account",
+    "order_issue",
+    "product_defect",
+    "purchase_dispute",
+    "shipping_issue",
+    "subscription_inquiry"
+  ]
+}

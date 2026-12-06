@@ -1,0 +1,10 @@
+services:
+  cora:
+    build: .
+    image: cora
+    ports:
+      - "8000:8000"
+    volumes:
+      - ollama-models:/root/.ollama   # keeps downloaded models between restarts
+volumes:
+  ollama-models:

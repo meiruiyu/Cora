@@ -1,0 +1,7 @@
+.git
+**/__pycache__
+training/data
+training/outputs
+eval/results/*.jsonl
+docs
+*.ipynb

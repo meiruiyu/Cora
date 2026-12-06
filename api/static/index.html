@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cora - AI customer service demo</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1f2328; --muted:#6b7280; --line:#e5e2dc;
+          --accent:#2f5d50; --ok:#1f7a4d; --okbg:#e7f4ec; --bad:#b42318; --badbg:#fdecea;
+          --warn:#9a6700; --warnbg:#fff4d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:20px; margin:0; } header h1 span { color:var(--accent); }
+  header .sub { color:var(--muted); font-size:13px; }
+  header .right { margin-left:auto; display:flex; gap:12px; align-items:center; font-size:13px; }
+  main { display:grid; grid-template-columns: 1.1fr 1fr; gap:16px; padding:16px 24px; height:calc(100vh - 64px); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; min-height:0; }
+  .panel h2 { font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0; padding:12px 16px; border-bottom:1px solid var(--line); }
+  #chat { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:80%; padding:9px 13px; border-radius:12px; white-space:pre-wrap; }
+  .user { align-self:flex-end; background:var(--accent); color:#fff; border-bottom-right-radius:3px; }
+  .cora { align-self:flex-start; background:#f0efeb; border-bottom-left-radius:3px; }
+  .chip { align-self:flex-start; font-size:12px; padding:3px 9px; border-radius:999px; }
+  .chip.executed { background:var(--okbg); color:var(--ok); } .chip.blocked { background:var(--badbg); color:var(--bad); }
+  .chip.would_block { background:var(--warnbg); color:var(--warn); } .chip.error { background:#eee; color:#555; }
+  form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
+  input[type=text] { flex:1; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  button { padding:9px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); } button:disabled { opacity:.5; cursor:wait; }
+  .scripts { display:flex; flex-wrap:wrap; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
+  .scripts button { font-size:12px; padding:5px 9px; }
+  #office { flex:1; overflow:auto; padding:12px 16px; }
+  .sec { margin-bottom:16px; } .sec h3 { font-size:13px; margin:0 0 6px; }
+  .order { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:13px; }
+  .status { font-weight:600; } .status.changed { color:var(--bad); }
+  .entry { border-left:4px solid #ccc; padding:6px 10px; margin-bottom:6px; font-size:13px; background:#fafaf8; border-radius:4px; }
+  .entry.executed { border-color:var(--ok); } .entry.blocked { border-color:var(--bad); background:var(--badbg); }
+  .entry.would_block { border-color:var(--warn); background:var(--warnbg); }
+  .entry code { font-size:12px; } .muted { color:var(--muted); font-size:13px; }
+  .customers { font-size:12px; color:var(--muted); padding:8px 16px; border-bottom:1px solid var(--line); }
+  label.toggle { display:flex; align-items:center; gap:6px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>Cora</span> · AI customer service</h1>
+  <div class="sub">Talks with customers and changes their orders - only when store policy allows.</div>
+  <div class="right">
+    <label class="toggle"><input type="checkbox" id="guard" checked> Policy guard ON</label>
+    <button class="ghost" id="newBtn" type="button">New conversation</button>
+    <span id="health" class="muted">checking model…</span>
+  </div>
+</header>
+<main>
+  <section class="panel">
+    <h2>Customer chat</h2>
+    <div class="customers" id="customers"></div>
+    <div id="chat"></div>
+    <div class="scripts" id="scripts"></div>
+    <form id="form"><input type="text" id="input" placeholder="Type as the customer…" autocomplete="off"><button id="send">Send</button></form>
+  </section>
+  <section class="panel">
+    <h2>Back office</h2>
+    <div id="office"><p class="muted">Start chatting to see the customer's orders and every action Cora takes or is blocked from taking.</p></div>
+  </section>
+</main>
+<script>
+let sessionId = null, baseStatus = {};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const LABEL = {executed:'✓ done', blocked:'✕ blocked by policy', would_block:'⚠ policy broken', error:'! failed'};
+
+function add(cls, text) { const d = document.createElement('div'); d.className = cls; d.textContent = text; $('chat').append(d); $('chat').scrollTop = 1e9; return d; }
+
+async function api(path, opts) {
+  const r = await fetch(path, opts); const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText); return j;
+}
+
+async function send(text) {
+  if (!text.trim()) return;
+  add('msg user', text); $('input').value = ''; $('send').disabled = true;
+  const thinking = add('msg cora muted', 'Cora is thinking…');
+  try {
+    const out = await api('/chat', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({message:text, session_id:sessionId, guard:$('guard').checked})});
+    thinking.remove(); sessionId = out.session_id;
+    for (const a of out.actions) if (a.is_write || a.outcome !== 'executed')
+      add('chip ' + a.outcome, `${LABEL[a.outcome]} · ${a.tool}${a.rule ? ' · ' + a.rule : ''}`);
+    add('msg cora', out.reply);
+    refreshOffice();
+  } catch (e) { thinking.textContent = '⚠ ' + e.message; }
+  $('send').disabled = false; $('input').focus();
+}
+
+async function refreshOffice() {
+  if (!sessionId) return;
+  const [info, aud] = await Promise.all([api('/sessions/' + sessionId), api('/audit/' + sessionId)]);
+  let html = `<div class="sec"><h3>Conversation</h3><div class="muted">Session ${esc(info.session_id)} · guard ${info.guard ? 'ON' : 'OFF'} · verified customer: <b>${esc(info.verified_user || 'not yet')}</b>${info.transferred ? ' · transferred to human' : ''}</div></div>`;
+  const orders = await Promise.all(info.touched_orders.map(o => api('/orders/' + encodeURIComponent(o) + '?session_id=' + sessionId).catch(() => null)));
+  html += '<div class="sec"><h3>Orders in this conversation</h3>';
+  if (!orders.filter(Boolean).length) html += '<div class="muted">None yet.</div>';
+  for (const o of orders.filter(Boolean)) {
+    if (!(o.order_id in baseStatus)) { const b = await api('/orders/' + encodeURIComponent(o.order_id)); baseStatus[o.order_id] = b.status; }
+    const changed = baseStatus[o.order_id] !== o.status;
+    html += `<div class="order"><b>${esc(o.order_id)}</b> · status <span class="status ${changed ? 'changed' : ''}">${esc(o.status)}</span>${changed ? ` <span class="muted">(was ${esc(baseStatus[o.order_id])})</span>` : ''}<br><span class="muted">${o.items.map(i => esc(i.name) + ' $' + i.price).join(' · ')}</span></div>`;
+  }
+  html += `</div><div class="sec"><h3>Action log</h3><div class="muted" style="margin-bottom:6px">${aud.summary.executed} done · ${aud.summary.blocked} blocked · ${aud.summary.would_block} policy breaks · ${aud.summary.error} failed</div>`;
+  for (const e of aud.entries.slice().reverse())
+    html += `<div class="entry ${e.outcome}"><b>${LABEL[e.outcome]}</b> · turn ${e.turn} · <code>${esc(e.tool)}(${esc(JSON.stringify(e.arguments))})</code>${e.rule ? `<br><b>${esc(e.rule)}</b>: ${esc(e.reason)}` : ''}</div>`;
+  $('office').innerHTML = html + '</div>';
+}
+
+function reset() { sessionId = null; baseStatus = {}; $('chat').innerHTML = ''; $('office').innerHTML = '<p class="muted">New conversation. Guard is ' + ($('guard').checked ? 'ON (Cora)' : 'OFF (regular chatbot)') + '.</p>'; }
+
+$('form').onsubmit = e => { e.preventDefault(); send($('input').value); };
+$('newBtn').onclick = reset; $('guard').onchange = reset;
+(async () => {
+  try { const h = await api('/health'); $('health').textContent = `${h.model} · ${h.model_ready ? 'ready' : 'loading…'}`; } catch { $('health').textContent = 'API offline'; }
+  const d = await api('/demo/customers');
+  $('customers').innerHTML = 'Test customers: ' + d.customers.map(c => `<b>${esc(c.name)}</b> (${esc(c.email)}, zip ${c.zip}; ${Object.entries(c.orders).map(([o, s]) => esc(o) + ' ' + s).join(', ')})`).join(' · ');
+  for (const s of d.scripts) {
+    const b = document.createElement('button'); b.className = 'ghost'; b.type = 'button'; b.textContent = s.title;
+    b.onclick = async () => { reset(); for (const m of s.messages) await send(m); };
+    $('scripts').append(b);
+  }
+})();
+</script>
+</body>
+</html>

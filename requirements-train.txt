@@ -1,0 +1,7 @@
+# Training / offline evaluation (run on a GPU, e.g. Google Colab). Not needed for the API.
+torch
+transformers==4.57.1
+trl==0.24.0
+peft==0.17.1
+datasets>=3.0
+accelerate>=1.0

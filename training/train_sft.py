@@ -1,0 +1,132 @@
+"""Supervised fine-tuning (SFT) of Qwen2.5-Instruct with LoRA.
+
+The model learns to act like the agents in successful store conversations:
+when to ask for identity, which lookup to make, how to phrase a confirmation,
+and when to act. Only Cora's own messages are trained on (loss masking);
+customer messages and tool results are context.
+
+Run on a GPU (e.g. Colab T4, ~40 min for 1 epoch on Qwen2.5-1.5B):
+    python training/train_sft.py --model Qwen/Qwen2.5-1.5B-Instruct --out training/outputs/sft
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from pathlib import Path
+
+import torch
+from peft import LoraConfig, get_peft_model
+from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq, Trainer,
+                          TrainingArguments)
+
+ROOT = Path(__file__).resolve().parent.parent
+IGNORE = -100
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+def encode(tok, messages: list[dict], max_len: int) -> dict:
+    """Tokenize a conversation; labels are -100 except on assistant messages."""
+    full = tok.apply_chat_template(messages, tokenize=False)
+    spans = []  # character spans of each assistant message (content + end-of-turn token)
+    for i, m in enumerate(messages):
+        if m["role"] != "assistant":
+            continue
+        before = tok.apply_chat_template(messages[:i], tokenize=False, add_generation_prompt=True)
+        upto = tok.apply_chat_template(messages[: i + 1], tokenize=False)
+        assert full.startswith(upto) and upto.startswith(before), "chat template is not append-only"
+        spans.append((len(before), len(upto)))
+    enc = tok(full, return_offsets_mapping=True, add_special_tokens=False, truncation=True, max_length=max_len)
+    labels = [IGNORE] * len(enc["input_ids"])
+    for t, (a, b) in enumerate(enc["offset_mapping"]):
+        if any(s <= a and b <= e and b > a for s, e in spans):
+            labels[t] = enc["input_ids"][t]
+    return {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"], "labels": labels}
+
+
+class ListDataset(torch.utils.data.Dataset):
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, i):
+        return self.rows[i]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
+    ap.add_argument("--train", default=str(ROOT / "training/data/sft_train.jsonl"))
+    ap.add_argument("--val", default=str(ROOT / "training/data/sft_val.jsonl"))
+    ap.add_argument("--out", default=str(ROOT / "training/outputs/sft"))
+    ap.add_argument("--max-len", type=int, default=8192)
+    ap.add_argument("--max-samples", type=int, default=0, help="0 = all")
+    ap.add_argument("--epochs", type=float, default=1.0)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--grad-accum", type=int, default=8)
+    ap.add_argument("--lora-r", type=int, default=16)
+    ap.add_argument("--seed", type=int, default=42)
+    args = ap.parse_args()
+
+    random.seed(args.seed)
+    tok = AutoTokenizer.from_pretrained(args.model)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+
+    train_rows = load_jsonl(Path(args.train))
+    random.shuffle(train_rows)
+    if args.max_samples:
+        train_rows = train_rows[: args.max_samples]
+    val_rows = load_jsonl(Path(args.val)) if Path(args.val).exists() else []
+    def build(rows):  # drop conversations whose assistant turns were all cut off by max_len
+        enc = [encode(tok, r["messages"], args.max_len) for r in rows]
+        return ListDataset([e for e in enc if any(l != IGNORE for l in e["labels"])])
+
+    train_ds = build(train_rows)
+    val_ds = build(val_rows) if val_rows else None
+    n_tok = sum(len(x["input_ids"]) for x in train_ds.rows)
+    n_lab = sum(sum(l != IGNORE for l in x["labels"]) for x in train_ds.rows)
+    print(f"train conversations={len(train_ds)} tokens={n_tok:,} trained-on tokens={n_lab:,}")
+
+    cuda = torch.cuda.is_available()
+    bf16 = cuda and torch.cuda.is_bf16_supported()
+    fp16 = cuda and not bf16
+    dtype = torch.bfloat16 if bf16 else (torch.float16 if fp16 else torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=dtype,
+                                                 attn_implementation="sdpa")
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    lora = LoraConfig(r=args.lora_r, lora_alpha=2 * args.lora_r, lora_dropout=0.05, task_type="CAUSAL_LM",
+                      target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"])
+    model = get_peft_model(model, lora)
+    for p in model.parameters():  # keep trainable LoRA weights in fp32 for stable fp16 training
+        if p.requires_grad:
+            p.data = p.data.float()
+    model.print_trainable_parameters()
+
+    targs = TrainingArguments(
+        output_dir=args.out, num_train_epochs=args.epochs, learning_rate=args.lr,
+        per_device_train_batch_size=1, per_device_eval_batch_size=1, gradient_accumulation_steps=args.grad_accum,
+        lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5, save_strategy="no",
+        eval_strategy="epoch" if val_ds else "no", bf16=bf16, fp16=fp16, report_to="none",
+        gradient_checkpointing=False, remove_unused_columns=False, seed=args.seed,
+    )
+    trainer = Trainer(model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds,
+                      data_collator=DataCollatorForSeq2Seq(tok, padding=True, label_pad_token_id=IGNORE))
+    trainer.train()
+    model.save_pretrained(args.out)
+    tok.save_pretrained(args.out)
+    logs = [h for h in trainer.state.log_history]
+    Path(args.out, "train_log.json").write_text(json.dumps(logs, indent=1))
+    print("saved LoRA adapter to", args.out)
+
+
+if __name__ == "__main__":
+    main()
