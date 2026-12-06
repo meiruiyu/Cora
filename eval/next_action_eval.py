@@ -74,7 +74,7 @@ def sample_steps(path: Path, n: int, seed: int) -> list[tuple[list[dict], dict]]
 
 def make_llm(a):
     if a.backend == "hf":
-        return HFLLM(a.model, a.adapter)
+        return HFLLM(a.model, a.adapter, max_new_tokens=256)
     if a.backend == "ollama":
         return OllamaLLM(a.model)
     return OpenAICompatibleLLM(a.model)

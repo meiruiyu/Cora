@@ -41,7 +41,7 @@ or `docker compose up --build`. Then open:
 * **http://localhost:8000** — demo page (chat + back office)
 * **http://localhost:8000/docs** — interactive API documentation
 
-Quick check from a terminal:
+Quick check of every endpoint: `bash scripts/smoke_test.sh` (works while the model is still downloading, except `/chat`). Or by hand:
 ```bash
 curl localhost:8000/health
 curl -X POST localhost:8000/chat -H "Content-Type: application/json" \
@@ -79,7 +79,7 @@ pip install -r requirements-dev.txt
 # install Ollama (https://ollama.com), then:
 ollama pull qwen2.5:1.5b
 CORA_MODEL=qwen2.5:1.5b uvicorn api.main:app --reload --port 8000
-pytest -q                       # 20 tests, no model needed
+python -m pytest -q             # 24 tests, no model needed
 ```
 Other backends: `CORA_BACKEND=hf CORA_MODEL=Qwen/Qwen2.5-1.5B-Instruct CORA_ADAPTER=training/outputs/sft`
 (transformers + LoRA), or `CORA_BACKEND=openai CORA_MODEL=gpt-4o-mini` (needs `OPENAI_API_KEY`).

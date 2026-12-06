@@ -32,7 +32,8 @@ class OllamaLLM:
     def generate(self, messages: list[Message]) -> str:
         r = self._client.post(f"{self.host}/api/chat", json={
             "model": self.model, "messages": messages, "stream": False,
-            "options": {"temperature": 0, "num_ctx": self.num_ctx, "num_predict": 512},
+            "options": {"temperature": 0, "num_ctx": self.num_ctx, "num_predict": 400, "repeat_penalty": 1.1,
+                        "stop": ["\nCustomer:", "<|im_end|>"]},
             "keep_alive": "30m",
         })
         r.raise_for_status()

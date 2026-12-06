@@ -54,3 +54,11 @@ def test_chat_flow_and_audit():
 def test_unknown_session_404():
     c = client(["hi"])
     assert c.post("/chat", json={"message": "hi", "session_id": "nope"}).status_code == 404
+
+
+def test_chat_reports_awaiting_confirmation():
+    c = client(["To confirm: cancel order #W7017301 as no longer needed. Shall I proceed (yes/no)?"])
+    r = c.post("/chat", json={"message": "cancel #W7017301"}).json()
+    assert r["awaiting_confirmation"] is True
+    demo = c.get("/demo/customers").json()
+    assert all("order" in s and "customer" in s for s in demo["scripts"])

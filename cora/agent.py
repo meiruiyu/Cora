@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .llm import LLM
-from .policy import PolicyGuard, RULES
+from .policy import PolicyGuard, RULES, asked_to_confirm
 from .prompts import format_tool_call, format_tool_response, parse_tool_calls, system_prompt
 from .store import WRITE_TOOLS, Store, ToolError, tool_result_to_text
 
@@ -41,6 +41,36 @@ class AuditEntry:
         d["policy"] = RULES.get(self.rule or "", "")
         d["is_write"] = self.tool in WRITE_TOOLS
         return d
+
+
+def describe_action(name: str, args: dict[str, Any]) -> str:
+    """Plain-English description of a change, for confirmation questions."""
+    oid = args.get("order_id", "")
+    if name == "cancel_pending_order":
+        return f"cancel order {oid} (reason: {args.get('reason', '?')})"
+    if name == "modify_pending_order_address":
+        return f"change the shipping address of order {oid} to {args.get('address1', '')}, {args.get('city', '')}"
+    if name == "modify_pending_order_items":
+        return f"swap items {', '.join(args.get('item_ids') or [])} in order {oid} for {', '.join(args.get('new_item_ids') or [])}"
+    if name == "modify_pending_order_payment":
+        return f"pay for order {oid} with {args.get('payment_method_id', '')}"
+    if name == "modify_user_address":
+        return f"change your default address to {args.get('address1', '')}, {args.get('city', '')}"
+    if name == "return_delivered_order_items":
+        return f"return items {', '.join(args.get('item_ids') or [])} from order {oid}, refunded to {args.get('payment_method_id', '')}"
+    if name == "exchange_delivered_order_items":
+        return f"exchange items {', '.join(args.get('item_ids') or [])} in order {oid} for {', '.join(args.get('new_item_ids') or [])}"
+    return name.replace("_", " ")
+
+
+def guard_reply(name: str, args: dict[str, Any], rule: str | None, reason: str) -> str:
+    """What Cora says when the model keeps trying an action the guard blocks."""
+    if rule == "R4_explicit_confirmation":
+        return f"Before I make this change, please confirm: {describe_action(name, args)}. Shall I proceed (yes/no)?"
+    if rule == "R1_authenticate_first":
+        return ("Before I can look up or change anything, I need to verify your identity. "
+                "Could you share your email address, or your first name, last name and zip code?")
+    return f"I'm sorry, I can't do that. {reason}"
 
 
 class CoraSession:
@@ -112,6 +142,7 @@ class CoraSession:
         self.guard.on_user_message(user_text)
         start_audit = len(self.audit)
         reply = None
+        blocked: dict[str, Any] | None = None  # the last action the guard blocked in this turn
         if self.transferred:
             reply = "You have been transferred to a human agent. They will be with you shortly."
         for _ in range(MAX_STEPS if reply is None else 0):
@@ -127,10 +158,19 @@ class CoraSession:
             self.messages.append({"role": "assistant", "content": format_tool_call(call["name"], call["arguments"])})
             result = self._run_tool(call["name"], call["arguments"])
             self.messages.append({"role": "user", "content": format_tool_response(result)})
+            if result.startswith("BLOCKED"):
+                if blocked is not None:  # second blocked attempt: answer from the guard's verdict
+                    last = self.audit[-1]
+                    reply = guard_reply(call["name"], call["arguments"], last.rule, last.reason)
+                    break
+                blocked = {"name": call["name"], "arguments": call["arguments"]}
             if call["name"] == "transfer_to_human_agents" and not result.startswith(("BLOCKED", "Error")):
                 self.transferred = True
                 reply = TRANSFER_MESSAGE
                 break
+        if reply is None and blocked is not None:
+            last = next(a for a in reversed(self.audit) if a.outcome == "blocked")
+            reply = guard_reply(blocked["name"], blocked["arguments"], last.rule, last.reason)
         if reply is None:
             reply = FALLBACK_REPLY
         self.messages.append({"role": "assistant", "content": reply})
@@ -141,6 +181,8 @@ class CoraSession:
             "actions": [a.as_dict() for a in self.audit[start_audit:]],
             "verified_user": self.guard.state.user_id,
             "transferred": self.transferred,
+            # same check the guard uses for rule R4: did Cora just ask the customer to confirm?
+            "awaiting_confirmation": asked_to_confirm(reply),
         }
 
     def transcript(self) -> list[dict[str, str]]:

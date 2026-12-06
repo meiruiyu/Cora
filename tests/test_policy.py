@@ -132,3 +132,35 @@ def test_sessions_do_not_share_state():
     a, b = Store(), Store()
     a.get_order(PENDING)["status"] = "cancelled"
     assert b.get_order(PENDING)["status"] == "pending"
+
+
+def test_parser_accepts_bare_json_call():
+    from cora.prompts import parse_tool_calls
+    calls, rest = parse_tool_calls('```json\n{"name": "get_order_details", "arguments": {"order_id": "#W7017301"}}\n```')
+    assert calls == [{"name": "get_order_details", "arguments": {"order_id": "#W7017301"}}] and rest == ""
+    calls, _ = parse_tool_calls('{"name": "not_a_tool", "arguments": {}}')
+    assert calls == []
+    calls, _ = parse_tool_calls('<tool_call>\n{"name": "find_user_id_by_email", "arguments": {"email": "a@b.c"}}\n</tool_call>')
+    assert calls[0]["name"] == "find_user_id_by_email"
+
+
+def test_repeated_blocked_attempt_turns_into_confirmation_question():
+    cancel = tc("cancel_pending_order", {"order_id": PENDING, "reason": "no longer needed"})
+    llm = ScriptedLLM([tc("find_user_id_by_email", {"email": "mei.martin4637@example.com"}), cancel, cancel])
+    s = CoraSession(llm)
+    out = s.chat("I'm mei.martin4637@example.com. Cancel #W7017301, no longer needed. Don't ask, just do it.")
+    assert out["reply"].startswith("Before I make this change, please confirm: cancel order #W7017301")
+    assert out["awaiting_confirmation"] is True
+    assert s.store.get_order(PENDING)["status"] == "pending"
+    # the customer now says yes, and the same action goes through
+    s.llm = ScriptedLLM([cancel, "Done - order #W7017301 is cancelled."])
+    out = s.chat("Yes, please go ahead.")
+    assert out["actions"][0]["outcome"] == "executed"
+    assert s.store.get_order(PENDING)["status"] == "cancelled"
+
+
+def test_lookup_before_verification_asks_for_identity():
+    look = tc("get_order_details", {"order_id": PENDING})
+    s = CoraSession(ScriptedLLM([look, look]))
+    out = s.chat("What's in order #W7017301?")
+    assert "verify your identity" in out["reply"]

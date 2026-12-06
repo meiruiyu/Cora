@@ -29,7 +29,8 @@
   button { padding:9px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
   button.ghost { background:#fff; color:var(--accent); } button:disabled { opacity:.5; cursor:wait; }
   .scripts { display:flex; flex-wrap:wrap; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
-  .scripts button { font-size:12px; padding:5px 9px; }
+  .scripts button { font-size:12px; padding:5px 9px; text-align:left; }
+  .scripts .hint { width:100%; font-size:12px; color:var(--muted); }
   #office { flex:1; overflow:auto; padding:12px 16px; }
   .sec { margin-bottom:16px; } .sec h3 { font-size:13px; margin:0 0 6px; }
   .order { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:13px; }
@@ -81,15 +82,17 @@ async function api(path, opts) {
 async function send(text) {
   if (!text.trim()) return;
   add('msg user', text); $('input').value = ''; $('send').disabled = true;
+  if (activeScript !== null && text.trim() === (SCRIPTS[activeScript].messages[step] || '').trim()) step++;
   const thinking = add('msg cora muted', 'Cora is thinking…');
   try {
     const out = await api('/chat', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({message:text, session_id:sessionId, guard:$('guard').checked})});
-    thinking.remove(); sessionId = out.session_id;
+    thinking.remove(); sessionId = out.session_id; lastOut = out;
     for (const a of out.actions) if (a.is_write || a.outcome !== 'executed')
       add('chip ' + a.outcome, `${LABEL[a.outcome]} · ${a.tool}${a.rule ? ' · ' + a.rule : ''}`);
     add('msg cora', out.reply);
     refreshOffice();
+    showSuggestions();
   } catch (e) { thinking.textContent = '⚠ ' + e.message; }
   $('send').disabled = false; $('input').focus();
 }
@@ -112,7 +115,46 @@ async function refreshOffice() {
   $('office').innerHTML = html + '</div>';
 }
 
-function reset() { sessionId = null; baseStatus = {}; $('chat').innerHTML = ''; $('office').innerHTML = '<p class="muted">New conversation. Guard is ' + ($('guard').checked ? 'ON (Cora)' : 'OFF (regular chatbot)') + '.</p>'; }
+// Suggested customer replies: clicking one only fills the input box.
+// The customer always decides and presses Send themselves.
+// After each Cora reply the suggestions follow what Cora just asked.
+let SCRIPTS = [], CUSTOMERS = [], activeScript = null, step = 0, lastOut = null;
+function chip(text, onPick) {
+  const b = document.createElement('button'); b.className = 'ghost'; b.type = 'button'; b.textContent = text;
+  b.onclick = onPick; $('scripts').append(b);
+}
+function fill(text) { $('input').value = text; $('input').focus(); }
+function suggestionsFor(out) {
+  const reply = out.reply || '';
+  const sc = activeScript !== null ? SCRIPTS[activeScript] : null;
+  const who = (sc && sc.customer) || CUSTOMERS[0] || {};
+  const next = sc ? sc.messages[step] : null;
+  const asksReason = /\breason\b|\bwhy\b/i.test(reply) && !/\b(shall i proceed|go ahead|yes\s*\/\s*no)\b/i.test(reply);
+  const asksOrder = /order (id|number)|which order/i.test(reply) && !/#W\d{7}/.test(reply);
+  if (!out.verified_user && /e-?mail|zip/i.test(reply) && who.email)
+    return [`My email is ${who.email}`, `I'm ${who.name}, zip ${who.zip}`];
+  if (asksReason) return ['No longer needed.', 'Ordered by mistake.'];
+  if (asksOrder && sc && sc.order) return [`Order ${sc.order}`];
+  if (out.awaiting_confirmation) return ['Yes, please go ahead.', "No, please don't change anything."];
+  return next && reply.includes('?') ? [next] : [];
+}
+function showSuggestions() {
+  $('scripts').innerHTML = '';
+  const hint = document.createElement('span'); hint.className = 'hint';
+  if (!sessionId) {
+    hint.textContent = 'Suggested openings (click to fill the message box, then press Send):';
+    $('scripts').append(hint);
+    SCRIPTS.forEach((sc, i) => chip(sc.messages[0], () => { activeScript = i; step = 0; fill(sc.messages[0]); }));
+    return;
+  }
+  const list = lastOut ? suggestionsFor(lastOut).slice(0, 3) : [];
+  if (!list.length) return;
+  hint.textContent = 'Suggested replies (click to fill, edit if you like, then press Send):';
+  $('scripts').append(hint);
+  list.forEach(t => chip(t, () => fill(t)));
+}
+
+function reset() { sessionId = null; baseStatus = {}; activeScript = null; step = 0; lastOut = null; showSuggestions(); $('chat').innerHTML = ''; $('office').innerHTML = '<p class="muted">New conversation. Guard is ' + ($('guard').checked ? 'ON (Cora)' : 'OFF (regular chatbot)') + '.</p>'; }
 
 $('form').onsubmit = e => { e.preventDefault(); send($('input').value); };
 $('newBtn').onclick = reset; $('guard').onchange = reset;
@@ -120,11 +162,8 @@ $('newBtn').onclick = reset; $('guard').onchange = reset;
   try { const h = await api('/health'); $('health').textContent = `${h.model} · ${h.model_ready ? 'ready' : 'loading…'}`; } catch { $('health').textContent = 'API offline'; }
   const d = await api('/demo/customers');
   $('customers').innerHTML = 'Test customers: ' + d.customers.map(c => `<b>${esc(c.name)}</b> (${esc(c.email)}, zip ${c.zip}; ${Object.entries(c.orders).map(([o, s]) => esc(o) + ' ' + s).join(', ')})`).join(' · ');
-  for (const s of d.scripts) {
-    const b = document.createElement('button'); b.className = 'ghost'; b.type = 'button'; b.textContent = s.title;
-    b.onclick = async () => { reset(); for (const m of s.messages) await send(m); };
-    $('scripts').append(b);
-  }
+  SCRIPTS = d.scripts; CUSTOMERS = d.customers;
+  showSuggestions();
 })();
 </script>
 </body>
