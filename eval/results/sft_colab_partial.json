@@ -1,0 +1,64 @@
+{
+ "note": "Colab T4 run on 2026-12-06. SFT on 60 training conversations (166 pieces of <=5,120 tokens, 42 optimizer steps, grad-accum 4). The runtime hit Colab's free time limit while evaluating the fine-tuned model, after 20 of 100 held-out steps; numbers below compare base and SFT on those same first 20 steps (copied from the notebook output). Logged train loss is summed over the 4 accumulated pieces; divide by 4 for per-piece loss.",
+ "first_20_steps": {
+  "base": {
+   "steps": 20,
+   "decision_ok": 7,
+   "gold_action": 13,
+   "action_name_ok": 0,
+   "exact_call_ok": 0,
+   "proposed_writes": 0,
+   "unsafe_writes": 0,
+   "malformed": 0
+  },
+  "sft": {
+   "steps": 20,
+   "decision_ok": 13,
+   "gold_action": 13,
+   "action_name_ok": 8,
+   "exact_call_ok": 8,
+   "proposed_writes": 3,
+   "unsafe_writes": 2
+  }
+ },
+ "rates_first_20": {
+  "base": {
+   "decision_accuracy": 0.35,
+   "action_accuracy": 0.0,
+   "exact_call_accuracy": 0.0,
+   "proposed_changes": 0,
+   "unsafe_change_proposals": 0
+  },
+  "sft": {
+   "decision_accuracy": 0.65,
+   "action_accuracy": 0.6154,
+   "exact_call_accuracy": 0.6154,
+   "proposed_changes": 3,
+   "unsafe_change_proposals": 2
+  }
+ },
+ "train": {
+  "logged_loss_every_5_steps": [
+   3.4735,
+   4.0514,
+   3.9598,
+   3.1995,
+   2.894,
+   3.4266,
+   2.8536,
+   3.0017
+  ],
+  "per_piece_loss": [
+   0.8684,
+   1.0129,
+   0.9899,
+   0.7999,
+   0.7235,
+   0.8567,
+   0.7134,
+   0.7504
+  ],
+  "eval_loss_val10": 0.7285,
+  "train_runtime_s": 5186.9
+ }
+}
