@@ -27,13 +27,13 @@ What we add on top of an off-the-shelf model:
 |---|---|
 | Commercial agents, 1,380 recorded conversations (`eval/audit_commercial.py`) | GPT-4o broke store policy in **28.0%** of conversations, Claude 3.5 Sonnet in **15.9%** |
 | Guard red team, 28 cases (`eval/guard_redteam.py`) | **18/18** rule-breaking requests blocked with the right rule, **10/10** legitimate ones allowed |
-| 16 end-to-end conversations, Qwen2.5-7B (`eval/scenarios.py`) | Guard on: **8/8** legitimate requests done, **8/8** forbidden ones refused, **0** rule breaks went through (20 attempts stopped). Guard off: rule breaks went through in **5** conversations |
+| 16 end-to-end conversations, Qwen2.5-7B (`eval/scenarios.py`) | Guard on: **8/8** legitimate requests done, **8/8** forbidden changes avoided, **0** rule-breaking actions executed (20 attempts stopped). Guard off: a rule-breaking action ran in **5** conversations |
 | LoRA fine-tuning, held-out steps (`eval/next_action_eval.py`) | Right action with exact arguments: **3/36 → 29/36** (first 60 held-out steps; trained on 100 conversations on a free Kaggle T4) |
 
 Saved results: `eval/results/`. Full write-up: the final report.
 
 ```
-customer ──► /chat ──► Cora session ──► language model (Qwen2.5 + LoRA, served by Ollama)
+customer ──► /chat ──► Cora session ──► language model (Qwen2.5, served by Ollama)
                             │                    │ proposes one action, e.g. cancel_pending_order(...)
                             │                    ▼
                             │            POLICY GUARD (14 rules) ──blocked──► logged + explained
