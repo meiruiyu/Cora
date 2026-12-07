@@ -8,3 +8,4 @@ training/raw/
 .DS_Store
 training/data/*.jsonl
 eval/data/*.jsonl
+Cora-frontend-handoff/
