@@ -36,6 +36,9 @@ def test_sft_windows_keep_system_prompt_and_every_reply_once():
             t = "".join(f"<{m['role']}>{m['content']}" for m in msgs)
             return list(range(len(t) // 4)) if tokenize else t
 
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": list(range(len(text) // 4))}
+
     msgs = [{"role": "system", "content": "s" * 2000}]
     for i in range(20):
         msgs += [{"role": "user", "content": f"u{i}" * 50}, {"role": "assistant", "content": f"a{i}" * 50}]

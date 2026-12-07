@@ -12,6 +12,7 @@ Run on a GPU (e.g. Colab T4, ~40 min for 1 epoch on Qwen2.5-1.5B):
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import random
 from pathlib import Path
@@ -67,7 +68,8 @@ def windows(tok, messages: list[dict], max_len: int) -> list[list[dict]]:
         if m["role"] == "assistant":
             units.append(cur)
             cur = []
-    n_tokens = lambda msgs: len(tok.apply_chat_template(msgs, tokenize=True))  # noqa: E731
+    def n_tokens(msgs):  # tokenize the rendered text: works on transformers 4.x and 5.x alike
+        return len(tok(tok.apply_chat_template(msgs, tokenize=False), add_special_tokens=False)["input_ids"])
     out, piece = [], []
     for u in units:
         if piece and n_tokens([system] + piece + u) > max_len:
@@ -163,7 +165,7 @@ def main() -> None:
     random.shuffle(train_rows)
     if args.max_samples:
         train_rows = train_rows[: args.max_samples]
-    val_rows = load_jsonl(Path(args.val)) if Path(args.val).exists() else []
+    val_rows = load_jsonl(Path(args.val))[:10] if Path(args.val).exists() else []  # 10 keeps the end-of-run check short
     def build(rows):  # drop conversations whose assistant turns were all cut off by max_len
         pieces = [w for r in rows for w in windows(tok, r["messages"], args.max_len)]
         enc = [encode(tok, w, args.max_len) for w in pieces]
@@ -197,7 +199,8 @@ def main() -> None:
         output_dir=args.out, num_train_epochs=args.epochs, learning_rate=args.lr,
         per_device_train_batch_size=1, per_device_eval_batch_size=1,  # batch 1 is assumed by MaskedLossTrainer
         gradient_accumulation_steps=args.grad_accum,
-        lr_scheduler_type="cosine", warmup_ratio=0.05, logging_steps=5, save_strategy="no",
+        lr_scheduler_type="cosine", warmup_steps=max(1, math.ceil(len(train_ds) / args.grad_accum * args.epochs * 0.05)),
+        logging_steps=5, save_strategy="no",
         prediction_loss_only=True,
         eval_strategy="epoch" if val_ds else "no", bf16=bf16, fp16=fp16, report_to="none",
         gradient_checkpointing=False, remove_unused_columns=False, seed=args.seed,
