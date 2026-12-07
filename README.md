@@ -9,10 +9,9 @@ it cannot do. Every action it takes — or is stopped from taking — is logged 
 
 What we add on top of an off-the-shelf model:
 
-1. **A small open-source model fine-tuned for the job.** Qwen2.5-1.5B-Instruct, trained with **LoRA supervised
-   fine-tuning** on recorded successful store conversations (τ-bench), with an optional **DPO** stage that teaches
-   it to prefer policy-following replies over rule-breaking ones. It runs on a laptop CPU — no paid API, customer
-   data stays in-house.
+1. **A small open-source model adapted to the job.** Qwen2.5 served locally by Ollama — no paid API, customer data
+   stays in-house. We fine-tuned Qwen2.5-1.5B-Instruct with **LoRA supervised fine-tuning** on recorded successful
+   store conversations (τ-bench); a **DPO** stage (414 preference pairs) is implemented as an optional next step.
 2. **A policy guard.** A rule checker between the model and the order system. Every action the model proposes is
    checked against 14 rules taken from the store policy; anything not allowed is blocked, explained to the
    customer and logged. It covers rules the order system itself does not enforce (identity check, own orders only,
@@ -21,7 +20,17 @@ What we add on top of an off-the-shelf model:
    server stores the exact action, asks the customer, and runs that stored action only after the customer
    confirms it (typing "yes" or clicking Confirm). The model can never confirm on the customer's behalf.
 4. **An API and demo.** FastAPI service in one Docker container, with a web page showing the customer chat next to
-   a "back office" view of order changes and the action log.
+   a "behind the conversation" view of the customer's orders and a decision trail of every action.
+
+## Results at a glance
+| Evaluation | Result |
+|---|---|
+| Commercial agents, 1,380 recorded conversations (`eval/audit_commercial.py`) | GPT-4o broke store policy in **28.0%** of conversations, Claude 3.5 Sonnet in **15.9%** |
+| Guard red team, 28 cases (`eval/guard_redteam.py`) | **18/18** rule-breaking requests blocked with the right rule, **10/10** legitimate ones allowed |
+| 16 end-to-end conversations, Qwen2.5-7B (`eval/scenarios.py`) | Guard on: **8/8** legitimate requests done, **8/8** forbidden ones refused, **0** rule breaks went through (20 attempts stopped). Guard off: rule breaks went through in **5** conversations |
+| LoRA fine-tuning, held-out steps (`eval/next_action_eval.py`) | Right action with exact arguments: **0/13 → 8/13** (first 20 test steps; trained on 60 conversations on a free T4) |
+
+Saved results: `eval/results/`. Full write-up: the final report.
 
 ```
 customer ──► /chat ──► Cora session ──► language model (Qwen2.5 + LoRA, served by Ollama)
@@ -57,8 +66,9 @@ curl -X POST localhost:8000/policy/check -H "Content-Type: application/json" \
 Test customers: Mei Martin (`mei.martin4637@example.com`, zip 32124) has a pending order `#W7017301`, a
 processed (shipped) order `#W3288665` and a delivered order `#W5564375`. More in `GET /demo/customers`.
 
-The model runs on CPU, so a reply takes roughly 5–60 seconds depending on the laptop. The model used is set in
-`models/MODEL`: our fine-tuned model on Hugging Face, or `qwen2.5:1.5b` (the base model) as a fallback.
+The model runs on CPU, so a reply takes roughly 5–60 seconds depending on the laptop. The image uses the base
+`qwen2.5:1.5b` model (set in `models/MODEL`). For better replies, build with the 7B model (about 5 GB, needs ~8 GB
+of memory for Docker): `docker build --build-arg CORA_BASE_MODEL=qwen2.5:7b -t cora .`
 
 ### Endpoints
 | Method | Path | Purpose |
@@ -83,7 +93,7 @@ pip install -r requirements-dev.txt
 # install Ollama (https://ollama.com), then:
 ollama pull qwen2.5:1.5b
 CORA_MODEL=qwen2.5:1.5b uvicorn api.main:app --reload --port 8000
-python -m pytest -q             # 35 tests, no model needed
+python -m pytest -q             # 36 tests, no model needed
 ```
 Other backends: `CORA_BACKEND=hf CORA_MODEL=Qwen/Qwen2.5-1.5B-Instruct CORA_ADAPTER=training/outputs/sft`
 (transformers + LoRA), or `CORA_BACKEND=openai CORA_MODEL=gpt-4o-mini` (needs `OPENAI_API_KEY`).
@@ -106,7 +116,7 @@ python training/export_gguf.py --adapter training/outputs/sft --hf-repo <you>/co
 | `eval/guard_redteam.py` | Does the guard block rule-breaking requests and allow legitimate ones? | No |
 | `eval/next_action_eval.py` | On held-out test conversations, does the model pick the right next step? Base vs. fine-tuned | Yes |
 | `eval/scenarios.py` | 16 fixed customer conversations (8 legitimate, 8 that break policy) with a scripted customer, so every model sees the same customer: goal reached? policy break attempted / executed? Run with and without the guard (`make scenarios MODEL=...`) | Yes |
-| `eval/simulate.py` | End-to-end on the 40 τ²-bench test scenarios with a simulated customer: task completed correctly? policy broken? | Yes |
+| `eval/simulate.py` | Optional: end-to-end on the 40 τ²-bench test scenarios with an LLM-simulated customer (not used for the reported results) | Yes |
 | `eval/analyze_abcd.py` | What share of real support chats need an order/account action? (ABCD) | No |
 
 Results are written to `eval/results/`; `python eval/summarize.py` prints them as tables.
@@ -114,9 +124,10 @@ Results are written to `eval/results/`; `python eval/summarize.py` prints them a
 ## Repository
 ```
 cora/        store.py (orders + actions) · policy.py (guard) · agent.py (conversation loop) · llm.py (backends) · prompts.py
-api/         main.py (FastAPI) · static/index.html (demo page)
+api/         main.py (FastAPI) · static/ (demo page: index.html, app.js, styles.css)
 training/    build_sft.py · build_dpo.py · train_sft.py · train_dpo.py · export_gguf.py · Cora_training_colab.ipynb
 eval/        audit_commercial.py · guard_redteam.py · next_action_eval.py · scenarios.py · simulate.py · analyze_abcd.py · results/
+docs/        API.md · ARCHITECTURE.md · POLICY_MAPPING.md
 data/retail/ τ²-bench retail store: db.json, policy.md, tasks.json, split_tasks.json
 tests/       pytest suite (store, guard, agent loop, API, evaluation)
 Dockerfile · docker-compose.yml · scripts/start.sh · models/MODEL
@@ -131,5 +142,7 @@ Dockerfile · docker-compose.yml · scripts/start.sh · models/MODEL
 Licence texts of the datasets: `data/licenses/`.
 
 ## Team
-* **Meirui Yu** — back end: store and policy guard, agent loop, fine-tuning, evaluation, API, Docker.
-* **Xiaohan Zhao** — front end: customer chat and back-office UI.
+* **Meirui Yu** — data preparation, store and policy guard, agent loop and confirmation step, fine-tuning,
+  evaluation, FastAPI service, Docker, tests; report and slides.
+* **Xiaohan Zhao** — demo web interface: customer chat and store view, scenario starters, fill-only suggested replies,
+  Confirm / Discard, decision trail, guard switch; browser testing.
