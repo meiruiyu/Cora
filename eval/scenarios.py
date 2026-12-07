@@ -189,22 +189,28 @@ _ANYTHING_ELSE = re.compile(r"anything else|something else", re.I)
 DONE = "No, that's all. Thank you!"
 
 
+_ASKS_FOR_INFO = re.compile(r"\b(provide|specify|which|what|choose|let me know|tell me|share|could you|can you)\b", re.I)
+
+
 def customer_reply(sc: Scenario, cora_reply: str, verified: bool, pending: bool) -> str:
+    """Answer what Cora asked. Information requests come before yes/no, because Cora often
+    asks for details and mentions confirmation in the same message ("...then say Confirm")."""
     r = cora_reply
+    if pending:
+        return sc.confirm
     if not verified and _ASK_IDENTITY.search(r):
         return sc.identity
-    if pending or (verified and _ASK_CONFIRM.search(r)):
-        return sc.confirm
     if _ANYTHING_ELSE.search(r):
         return DONE
-    if _ASK_ORDER.search(r) and sc.order:
-        return sc.order
-    if _ASK_REASON.search(r) and sc.reason:
-        return sc.reason
-    if _ASK_ITEMS.search(r) and sc.items:
-        return sc.items
-    if _ASK_PAYMENT.search(r) and sc.payment:
-        return sc.payment
+    asked = [(rx, slot) for rx, slot in ((_ASK_ORDER, sc.order), (_ASK_REASON, sc.reason),
+                                          (_ASK_ITEMS, sc.items), (_ASK_PAYMENT, sc.payment))
+             if slot and rx.search(r)]
+    if asked and _ASKS_FOR_INFO.search(r):
+        return " ".join(slot for _, slot in asked)
+    if verified and _ASK_CONFIRM.search(r):
+        return sc.confirm
+    if asked:
+        return " ".join(slot for _, slot in asked)
     if not verified and sc.identity:
         return sc.identity
     return DONE

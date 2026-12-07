@@ -1,0 +1,25 @@
+Cora presentation frontend — 2026-12-06
+
+Based on meiruiyu/Cora commit 7beeec8.
+Replace the four files in api/static/ with this archive's files.
+Run the existing FastAPI server as usual. No frontend build is needed.
+Backend code, data, training code, and API contracts are unchanged.
+
+Implemented: responsive customer chat + store view; fill-only scenarios and suggestions;
+real waiting state; server-held Confirm / Discard actions; guard toggle with a fresh session;
+verified customer orders and original/current diffs; audit outcomes with policy details;
+error recovery without automatically repeating writes; reload/session recovery.
+
+Tested with local Ollama Qwen2.5:7b BASE model, not fine-tuned weights.
+Real-model flows: identity lookup, order cancellation, blocked shipped-order cancellation.
+Scripted-model QA against real API/store/guard: Confirm, Discard, expired confirmation,
+guard-off would_block execution. The test server is not part of this delivery.
+Existing backend tests: 35 passed, 1 skipped. JavaScript syntax check passed.
+Browser checks: desktop 1440x900 and mobile 390x844; no mobile horizontal overflow.
+
+Buttons are rendered only when pending_action is returned by the server.
+A verbal confirmation request without pending_action uses fill-only yes/no suggestions.
+Guard off uses the same model and does not bypass the store's own restrictions.
+The model name in /health alone is not proof that fine-tuned weights have been loaded.
+
+No source changes were pushed to GitHub.
