@@ -1,0 +1,21 @@
+{
+  "note": "Kaggle T4 run on 2026-12-07 (notebook commit 4f33eea). LoRA SFT on 100 training conversations (288 pieces of <=5,120 tokens, 72 optimizer steps, grad-accum 4, 2h30m). Both next-action evaluations ran out of GPU memory on a very long prefix after 60 of 100 held-out steps; numbers below compare base and SFT on those same first 60 steps (copied from the notebook output). Logged train loss is summed over the 4 accumulated pieces; divide by 4 for per-piece loss. An earlier 60-conversation Colab run is in sft_colab_partial.json.",
+  "first_60_steps": {
+    "base": {"steps": 60, "decision_ok": 28, "gold_action": 36, "action_name_ok": 4, "exact_call_ok": 3, "proposed_writes": 1, "unsafe_writes": 1, "malformed": 0},
+    "sft":  {"steps": 60, "decision_ok": 45, "gold_action": 36, "action_name_ok": 31, "exact_call_ok": 29, "proposed_writes": 12, "unsafe_writes": 8, "malformed": 0}
+  },
+  "checkpoints_sft": {
+    "20": {"decision_ok": 14, "gold_action": 13, "action_name_ok": 10, "exact_call_ok": 10, "proposed_writes": 3, "unsafe_writes": 2},
+    "40": {"decision_ok": 28, "gold_action": 25, "action_name_ok": 22, "exact_call_ok": 22, "proposed_writes": 8, "unsafe_writes": 4}
+  },
+  "rates_first_60": {
+    "base": {"decision_accuracy": 0.4667, "action_accuracy": 0.1111, "exact_call_accuracy": 0.0833},
+    "sft":  {"decision_accuracy": 0.75, "action_accuracy": 0.8611, "exact_call_accuracy": 0.8056}
+  },
+  "fisher_exact_p": {"exact_call_3of36_vs_29of36": 4.3e-10, "decision_28of60_vs_45of60": 0.0026},
+  "train": {
+    "conversations": 100, "pieces": 288, "optimizer_steps": 72, "trainable_params": 18464768,
+    "logged_loss_every_5_steps": [3.9524, 3.5824, 3.014, 3.546, 3.5266, 2.6736, 3.3212, 2.7028, 3.3663, 2.9793, 2.7734, 2.8675, 3.1398, 2.4282],
+    "eval_loss_val": 0.684, "train_runtime_s": 8985.1
+  }
+}
